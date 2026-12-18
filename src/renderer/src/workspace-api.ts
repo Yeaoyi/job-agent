@@ -20,7 +20,8 @@ const browserPreview: WorkspaceAPI = {
         ...loaded,
         resume: { ...emptyResume, ...loaded.resume },
         resumeDocuments: loaded.resumeDocuments ?? [],
-        jobAnalyses: loaded.jobAnalyses ?? []
+        jobAnalyses: loaded.jobAnalyses ?? [],
+        interviewSessions: loaded.interviewSessions ?? []
       })
     }
     return store({
@@ -30,7 +31,8 @@ const browserPreview: WorkspaceAPI = {
       resumeDocuments: [],
       resumeVersions: [],
       applicationIntents: [],
-      jobAnalyses: []
+      jobAnalyses: [],
+      interviewSessions: []
     })
   },
   async saveCompanies(companies) {
@@ -144,6 +146,18 @@ const browserPreview: WorkspaceAPI = {
   async cancelJobAnalysis() {
     return false
   },
+  async startInterview() {
+    throw new Error('请在 Electron 桌面应用内运行模拟面试。')
+  },
+  async answerInterview() {
+    throw new Error('请在 Electron 桌面应用内运行模拟面试。')
+  },
+  async finishInterview() {
+    throw new Error('请在 Electron 桌面应用内运行模拟面试。')
+  },
+  async cancelInterview() {
+    return false
+  },
   async restore() {
     throw new Error('请在 Electron 桌面应用内恢复备份。')
   },
@@ -156,7 +170,8 @@ const browserPreview: WorkspaceAPI = {
       resumeDocuments: [],
       resumeVersions: [],
       applicationIntents: [],
-      jobAnalyses: []
+      jobAnalyses: [],
+      interviewSessions: []
     })
   }
 }

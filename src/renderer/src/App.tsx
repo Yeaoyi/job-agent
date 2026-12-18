@@ -23,6 +23,7 @@ import {
   Globe2,
   Link2,
   MapPin,
+  MessagesSquare,
   Moon,
   Pencil,
   Pin,
@@ -53,6 +54,7 @@ import type {
   ApplicationStatus,
   BossAssistantEvent,
   Company,
+  InterviewSession,
   Job,
   OnlineJobSearchResponse,
   ResumeData,
@@ -60,7 +62,8 @@ import type {
 } from '../../shared/data'
 import { dataAPI } from './workspace-api'
 
-type Page = 'companies' | 'resume-edit' | 'resume-upload' | 'applications' | 'settings'
+type Page =
+  'companies' | 'resume-edit' | 'resume-upload' | 'applications' | 'interview' | 'settings'
 type Theme = 'light' | 'dark' | 'system'
 type Preferences = {
   localOnly: boolean
@@ -255,6 +258,14 @@ function App(): ReactNode {
   const [aiAnalysisBusy, setAIAnalysisBusy] = useState(false)
   const [aiAnalysisError, setAIAnalysisError] = useState('')
   const [aiConsentOpen, setAIConsentOpen] = useState(false)
+  const [interviewSession, setInterviewSession] = useState<InterviewSession | null>(null)
+  const [interviewQuestion, setInterviewQuestion] = useState('')
+  const [interviewFeedback, setInterviewFeedback] = useState('')
+  const [interviewAnswer, setInterviewAnswer] = useState('')
+  const [interviewBusy, setInterviewBusy] = useState(false)
+  const [interviewError, setInterviewError] = useState('')
+  const [interviewJobKey, setInterviewJobKey] = useState('')
+  const [interviewQuestionLimit, setInterviewQuestionLimit] = useState(5)
   const [dataDirectory, setDataDirectory] = useState('读取中…')
   const [dataDirectoryTarget, setDataDirectoryTarget] = useState('')
   const [dataDirectoryBusy, setDataDirectoryBusy] = useState(false)
@@ -467,6 +478,16 @@ function App(): ReactNode {
     })
   }, [applicationFilter, applicationQuery, workspace?.applicationIntents])
 
+  const interviewJobOptions = useMemo(
+    () =>
+      (workspace?.companies ?? []).flatMap((company) =>
+        company.jobs.map((job) => ({ company, job, key: `${company.id}:${job.id}` }))
+      ),
+    [workspace?.companies]
+  )
+  const interviewSelection =
+    interviewJobOptions.find((option) => option.key === interviewJobKey) ?? null
+
   const saveCompanies = async (next: Company[]): Promise<void> => {
     const saved = await dataAPI.saveCompanies(next)
     setCompanies(saved.companies)
@@ -552,6 +573,76 @@ function App(): ReactNode {
       if (message !== '分析已取消。') setToast(`AI 分析失败：${message}`)
     } finally {
       setAIAnalysisBusy(false)
+    }
+  }
+
+  const resetInterview = (): void => {
+    setInterviewSession(null)
+    setInterviewQuestion('')
+    setInterviewFeedback('')
+    setInterviewAnswer('')
+    setInterviewError('')
+  }
+
+  const startInterview = async (): Promise<void> => {
+    if (!interviewSelection || interviewBusy) return
+    setInterviewBusy(true)
+    setInterviewError('')
+    try {
+      const result = await dataAPI.startInterview(
+        interviewSelection.company.id,
+        interviewSelection.job.id,
+        interviewQuestionLimit
+      )
+      setWorkspace(result.workspace)
+      setInterviewSession(result.session)
+      setInterviewQuestion(result.question)
+      setInterviewFeedback('')
+      setInterviewAnswer('')
+    } catch (error) {
+      setInterviewError(errorMessage(error))
+    } finally {
+      setInterviewBusy(false)
+    }
+  }
+
+  const submitInterviewAnswer = async (): Promise<void> => {
+    if (!interviewSession || !interviewAnswer.trim() || interviewBusy) return
+    setInterviewBusy(true)
+    setInterviewError('')
+    try {
+      const result = await dataAPI.answerInterview(
+        interviewSession.id,
+        interviewQuestion,
+        interviewAnswer.trim()
+      )
+      setWorkspace(result.workspace)
+      setInterviewSession(result.session)
+      setInterviewFeedback(result.feedback)
+      setInterviewAnswer('')
+      if (result.completed) setInterviewQuestion('')
+      else setInterviewQuestion(result.nextQuestion ?? '')
+    } catch (error) {
+      setInterviewError(errorMessage(error))
+    } finally {
+      setInterviewBusy(false)
+    }
+  }
+
+  const finishInterviewEarly = async (): Promise<void> => {
+    if (!interviewSession || interviewBusy) return
+    setInterviewBusy(true)
+    setInterviewError('')
+    try {
+      const result = await dataAPI.finishInterview(interviewSession.id)
+      setWorkspace(result.workspace)
+      setInterviewSession(result.session)
+      setInterviewQuestion('')
+      setInterviewFeedback('')
+    } catch (error) {
+      setInterviewError(errorMessage(error))
+    } finally {
+      setInterviewBusy(false)
     }
   }
 
@@ -907,6 +998,12 @@ function App(): ReactNode {
             icon={<ClipboardList size={17} />}
             label="投递记录"
             onClick={() => navigateTo('applications')}
+          />
+          <NavButton
+            active={page === 'interview'}
+            icon={<MessagesSquare size={17} />}
+            label="模拟面试"
+            onClick={() => navigateTo('interview')}
           />
         </nav>
 
@@ -1606,6 +1703,251 @@ function App(): ReactNode {
                   </div>
                 )}
               </div>
+            </section>
+          )}
+
+          {page === 'interview' && (
+            <section className="content interview-page">
+              <div className="page-heading">
+                <div>
+                  <div className="eyebrow">求职训练 · 工作台</div>
+                  <h1>模拟面试</h1>
+                  <p>选择岗位，Agent 依据你已保存的简历与该岗位 JD 逐题提问并给出有依据的反馈。</p>
+                </div>
+              </div>
+
+              {interviewSession ? (
+                <div className="interview-live">
+                  {interviewSession.status === 'active' ? (
+                    <>
+                      <div className="interview-head">
+                        <div>
+                          <span className="interview-platform">
+                            模拟面试 · {interviewSession.model}
+                          </span>
+                          <h2>{interviewSession.jobTitle}</h2>
+                          <p>
+                            {interviewSession.companyName} · 第{' '}
+                            {interviewSession.exchanges.length + 1} /{' '}
+                            {interviewSession.questionLimit} 题
+                          </p>
+                        </div>
+                        <button
+                          className="button button-secondary"
+                          disabled={interviewBusy}
+                          onClick={() => void finishInterviewEarly()}
+                        >
+                          <Square size={13} /> 结束面试
+                        </button>
+                      </div>
+
+                      <div className="interview-question">
+                        <span className="interview-role">面试官提问</span>
+                        <p>{interviewQuestion}</p>
+                      </div>
+
+                      {interviewFeedback && (
+                        <div className="interview-feedback">
+                          <span className="interview-role">上一题反馈</span>
+                          <p>{interviewFeedback}</p>
+                        </div>
+                      )}
+
+                      <label className="interview-answer">
+                        <span>你的回答</span>
+                        <textarea
+                          value={interviewAnswer}
+                          rows={4}
+                          maxLength={8000}
+                          placeholder="结合简历中的真实经历作答"
+                          onChange={(event) => setInterviewAnswer(event.target.value)}
+                          onKeyDown={(event) => {
+                            if ((event.ctrlKey || event.metaKey) && event.key === 'Enter')
+                              void submitInterviewAnswer()
+                          }}
+                        />
+                      </label>
+
+                      {interviewError && <div className="inline-error">{interviewError}</div>}
+
+                      <div className="interview-actions">
+                        {interviewBusy && (
+                          <button
+                            className="button button-secondary"
+                            onClick={() => void dataAPI.cancelInterview()}
+                          >
+                            <LoaderCircle className="spin" size={14} /> 停止生成
+                          </button>
+                        )}
+                        <button
+                          className="button button-primary"
+                          disabled={interviewBusy || !interviewAnswer.trim()}
+                          onClick={() => void submitInterviewAnswer()}
+                        >
+                          {interviewBusy ? (
+                            <LoaderCircle className="spin" size={14} />
+                          ) : (
+                            <Sparkles size={14} />
+                          )}
+                          {interviewBusy ? '生成中' : '提交回答'}
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="interview-done">
+                      <span className="interview-role">
+                        {interviewSession.status === 'completed' ? '面试总结' : '面试已结束'}
+                      </span>
+                      {interviewSession.status === 'completed' ? (
+                        <p className="interview-summary">
+                          {interviewSession.summary || '本次面试未生成总结。'}
+                        </p>
+                      ) : (
+                        <p>本次面试没有产生问答记录，已作为中止会话保存。</p>
+                      )}
+                      <div className="interview-history">
+                        {interviewSession.exchanges.map((exchange, index) => (
+                          <details className="interview-qa" key={exchange.id}>
+                            <summary>
+                              第 {index + 1} 题：{exchange.question}
+                            </summary>
+                            <p className="interview-qa-answer">
+                              <strong>你的回答：</strong>
+                              {exchange.answer}
+                            </p>
+                            {exchange.feedback && (
+                              <p className="interview-qa-feedback">
+                                <strong>反馈：</strong>
+                                {exchange.feedback}
+                              </p>
+                            )}
+                          </details>
+                        ))}
+                      </div>
+                      <div className="interview-actions">
+                        <button className="button button-primary" onClick={resetInterview}>
+                          返回并开始新面试
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div className="settings-section interview-setup">
+                    <div className="section-title">
+                      <div>
+                        <h2>开始一场面试</h2>
+                        <p>Agent 会基于你已保存的简历和所选岗位 JD 提问，不编造经历。</p>
+                      </div>
+                    </div>
+                    <div className="interview-setup-grid">
+                      <label className="form-field field-wide">
+                        <span>选择岗位</span>
+                        <select
+                          value={interviewJobKey}
+                          onChange={(event) => setInterviewJobKey(event.target.value)}
+                        >
+                          <option value="">请选择一个有 JD 的岗位</option>
+                          {interviewJobOptions.map((option) => (
+                            <option
+                              key={option.key}
+                              value={option.key}
+                              disabled={!option.job.jd.trim()}
+                            >
+                              {option.company.name} · {option.job.title}
+                              {option.job.jd.trim() ? '' : '（无 JD）'}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="form-field">
+                        <span>问题数量（1–10）</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={10}
+                          value={interviewQuestionLimit}
+                          onChange={(event) =>
+                            setInterviewQuestionLimit(
+                              Math.min(10, Math.max(1, Number(event.target.value) || 5))
+                            )
+                          }
+                        />
+                      </label>
+                    </div>
+                    {!aiSettings.hasApiKey && (
+                      <div className="inline-error">
+                        尚未配置 AI 模型。请先到「设置 → AI 模型」保存服务地址与 API Key。
+                      </div>
+                    )}
+                    {interviewError && <div className="inline-error">{interviewError}</div>}
+                    <div className="interview-setup-actions">
+                      <button
+                        className="button button-primary"
+                        disabled={
+                          !interviewSelection ||
+                          !interviewSelection.job.jd.trim() ||
+                          !aiSettings.hasApiKey ||
+                          interviewBusy ||
+                          !dataReady
+                        }
+                        onClick={() => void startInterview()}
+                      >
+                        <MessagesSquare size={14} /> 开始面试
+                      </button>
+                      <small>
+                        <ShieldCheck size={13} /> 将发送岗位 JD
+                        与去除姓名、电话、邮箱后的简历内容，调用可能产生模型费用。
+                      </small>
+                    </div>
+                  </div>
+
+                  <div className="settings-section">
+                    <div className="section-title">
+                      <div>
+                        <h2>历史面试记录</h2>
+                        <p>已保存的模拟面试会话，按时间倒序。</p>
+                      </div>
+                    </div>
+                    {workspace?.interviewSessions.length ? (
+                      <div className="interview-history">
+                        {workspace.interviewSessions.map((session) => (
+                          <details className="interview-qa" key={session.id}>
+                            <summary>
+                              <span className="interview-history-title">
+                                {session.jobTitle} · {session.companyName}
+                              </span>
+                              <span className={`interview-status is-${session.status}`}>
+                                {session.status === 'completed'
+                                  ? '已完成'
+                                  : session.status === 'aborted'
+                                    ? '已中止'
+                                    : '进行中'}
+                              </span>
+                              <time>{new Date(session.createdAt).toLocaleString('zh-CN')}</time>
+                            </summary>
+                            {session.summary && (
+                              <p className="interview-summary">{session.summary}</p>
+                            )}
+                            {session.exchanges.map((exchange, index) => (
+                              <div className="interview-history-item" key={exchange.id}>
+                                <strong>
+                                  第 {index + 1} 题：{exchange.question}
+                                </strong>
+                                <p>{exchange.answer}</p>
+                                {exchange.feedback && <small>{exchange.feedback}</small>}
+                              </div>
+                            ))}
+                          </details>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="muted-meta">还没有面试记录。开始一场面试后会保存在这里。</p>
+                    )}
+                  </div>
+                </>
+              )}
             </section>
           )}
 
@@ -2603,6 +2945,7 @@ function pageTitle(page: Page): string {
     'resume-edit': '简历修改',
     'resume-upload': '简历上传',
     applications: '投递记录',
+    interview: '模拟面试',
     settings: '设置'
   }[page]
 }

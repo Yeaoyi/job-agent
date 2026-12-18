@@ -2839,3 +2839,238 @@
     animation-duration: 1ms !important;
   }
 }
+
+/* ---------- 模拟面试（方向 A MVP） ---------- */
+.form-field select {
+  width: 100%;
+  min-height: 35px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  outline: 0;
+  color: var(--text);
+  background: var(--surface-subtle);
+  font-size: 11px;
+  cursor: pointer;
+}
+.form-field select:focus {
+  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.interview-page {
+  max-width: 1080px;
+}
+.interview-live,
+.interview-done {
+  padding: 18px 19px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  margin-bottom: 14px;
+}
+.interview-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.interview-head h2 {
+  margin: 4px 0 2px;
+  font-size: 16px;
+  font-weight: 650;
+}
+.interview-head p {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 10px;
+}
+.interview-platform {
+  color: var(--text-muted);
+  font-size: 8px;
+  font-weight: 650;
+  text-transform: uppercase;
+}
+.interview-question,
+.interview-feedback {
+  padding: 13px 15px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-subtle);
+  margin-bottom: 12px;
+}
+.interview-feedback {
+  border-left: 3px solid var(--accent);
+  background: var(--accent-faint);
+}
+.interview-role {
+  display: inline-block;
+  margin-bottom: 7px;
+  color: var(--text-muted);
+  font-size: 9px;
+  font-weight: 650;
+}
+.interview-question p,
+.interview-feedback p {
+  margin: 0;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.interview-answer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+.interview-answer > span {
+  color: var(--text-soft);
+  font-size: 10px;
+  font-weight: 550;
+}
+.interview-answer textarea {
+  width: 100%;
+  min-height: 96px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  outline: 0;
+  color: var(--text);
+  background: var(--surface-subtle);
+  font-size: 12px;
+  line-height: 1.65;
+  resize: vertical;
+}
+.interview-answer textarea:focus {
+  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.interview-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 9px;
+  margin-top: 14px;
+}
+.interview-summary {
+  margin: 2px 0 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--text);
+  background: var(--surface-subtle);
+  font-size: 12px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.interview-history {
+  margin-top: 8px;
+}
+.interview-qa {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  margin-bottom: 8px;
+  background: var(--surface-subtle);
+}
+.interview-qa summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+  color: var(--text-soft);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.interview-history-title {
+  flex: 1;
+  color: var(--text);
+  font-weight: 600;
+}
+.interview-status {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 9px;
+}
+.interview-status.is-completed {
+  color: var(--status-ready);
+  border-color: color-mix(in srgb, var(--status-ready) 45%, transparent);
+}
+.interview-status.is-aborted {
+  color: var(--status-error);
+  border-color: color-mix(in srgb, var(--status-error) 45%, transparent);
+}
+.interview-qa time {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: 9px;
+}
+.interview-qa-answer,
+.interview-qa-feedback {
+  margin: 0;
+  padding: 9px 12px;
+  border-top: 1px solid var(--line);
+  color: var(--text-soft);
+  font-size: 11px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.interview-qa-feedback {
+  border-top-style: dashed;
+  background: var(--accent-faint);
+}
+.interview-history-item {
+  padding: 9px 12px;
+  border-top: 1px solid var(--line);
+}
+.interview-history-item strong {
+  display: block;
+  color: var(--text);
+  font-size: 11px;
+}
+.interview-history-item p {
+  margin: 4px 0 0;
+  color: var(--text-soft);
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.interview-history-item small {
+  display: block;
+  margin-top: 5px;
+  color: var(--text-muted);
+  font-size: 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.interview-setup-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 160px;
+  gap: 14px 13px;
+  margin-bottom: 14px;
+}
+.interview-setup-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 4px;
+}
+.interview-setup-actions small {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
+  font-size: 9px;
+  line-height: 1.5;
+}
+.interview-setup-actions small svg {
+  color: var(--accent);
+}

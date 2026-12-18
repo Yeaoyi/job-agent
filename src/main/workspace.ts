@@ -7,6 +7,8 @@ import type {
   ApplicationUpdate,
   BossAssistantEvent,
   Company,
+  InterviewExchange,
+  InterviewSession,
   LegacyData,
   ResumeData,
   ResumeDocument,
@@ -18,6 +20,12 @@ import { isBossJobUrl } from '../shared/boss-application'
 import { controlBossApplicationWindow, openBossApplicationWindow } from './boss-window'
 import { searchJobsOnline } from './online-job-search'
 import { analyzeJobWithAI, getAISettings, saveAISettings, testAIConnection } from './ai-service'
+import {
+  generateInterviewFinish,
+  generateInterviewQuestion,
+  generateInterviewSummary,
+  generateInterviewTurn
+} from './ai-service'
 import { dataDirectory, isSameOrNestedPath, persistDataDirectory } from './storage'
 import {
   MAX_DOCUMENTS,
@@ -107,7 +115,8 @@ function emptyWorkspace(clearedAt?: string): Workspace {
     resumeVersions: [],
     applicationIntents: [],
     resumeDocuments: [],
-    jobAnalyses: []
+    jobAnalyses: [],
+    interviewSessions: []
   }
 }
 
@@ -203,6 +212,43 @@ function normalizeWorkspace(value: unknown): Workspace {
       !Array.isArray(item.suggestions)
     )
       throw new Error('岗位分析记录内容不完整。')
+  }
+  const interviews = data.interviewSessions ?? []
+  if (!Array.isArray(interviews) || interviews.length > 100)
+    throw new Error('模拟面试记录无效或数量过多。')
+  for (const session of interviews) {
+    const item = record(session)
+    requireFields(session, [
+      'id',
+      'companyId',
+      'jobId',
+      'companyName',
+      'jobTitle',
+      'model',
+      'createdAt',
+      'status'
+    ])
+    checkId(item.id)
+    if (!['active', 'completed', 'aborted'].includes(string(item.status)))
+      throw new Error('面试会话状态无效。')
+    if (
+      !Number.isInteger(item.questionLimit) ||
+      (item.questionLimit as number) < 1 ||
+      (item.questionLimit as number) > 10
+    )
+      throw new Error('面试题数设置无效。')
+    if (!Array.isArray(item.exchanges)) throw new Error('面试问答记录无效。')
+    for (const exchange of item.exchanges) {
+      const entry = record(exchange)
+      requireFields(exchange, ['id', 'question', 'answer', 'feedback'])
+      checkId(entry.id)
+      if (
+        string(entry.question).length > 2000 ||
+        string(entry.answer).length > 8000 ||
+        string(entry.feedback).length > 4000
+      )
+        throw new Error('面试问答内容无效。')
+    }
   }
   return {
     version: 1,
@@ -307,6 +353,31 @@ function normalizeWorkspace(value: unknown): Workspace {
         gaps: pairs(item.gaps, 'reason') as { requirement: string; reason: string }[],
         suggestions: strings(item.suggestions, 10)
       }
+    }),
+    interviewSessions: interviews.map((entry) => {
+      const item = record(entry)
+      return {
+        id: string(item.id),
+        companyId: string(item.companyId),
+        jobId: string(item.jobId),
+        companyName: string(item.companyName),
+        jobTitle: string(item.jobTitle),
+        model: string(item.model),
+        createdAt: string(item.createdAt),
+        updatedAt: string(item.updatedAt) || string(item.createdAt),
+        status: item.status as 'active' | 'completed' | 'aborted',
+        questionLimit: item.questionLimit as number,
+        exchanges: (item.exchanges as unknown[]).map((exchange) => {
+          const entry = record(exchange)
+          return {
+            id: string(entry.id),
+            question: string(entry.question),
+            answer: string(entry.answer),
+            feedback: string(entry.feedback)
+          }
+        }),
+        summary: string(item.summary).slice(0, 4000)
+      }
     })
   }
 }
@@ -315,6 +386,7 @@ let workspace: Workspace | null = null
 let queue = Promise.resolve()
 let importingResume = false
 let activeAnalysis: AbortController | null = null
+let activeInterview: AbortController | null = null
 
 async function pathExists(path: string): Promise<boolean> {
   try {
@@ -502,7 +574,8 @@ export function registerWorkspaceHandlers(): void {
   ipcMain.handle('app:switch-data-directory', async (_event, selectedDirectory: string) => {
     await queue
     if (!workspace) throw new Error('本地数据尚未加载。')
-    if (importingResume || activeAnalysis) throw new Error('请等待当前任务完成后再切换数据目录。')
+    if (importingResume || activeAnalysis || activeInterview)
+      throw new Error('请等待当前任务完成后再切换数据目录。')
     const target = resolve(selectedDirectory)
     const current = resolve(dataDirectory())
     if (target === current) throw new Error('目标目录就是当前数据目录。')
@@ -528,7 +601,8 @@ export function registerWorkspaceHandlers(): void {
         resumeVersions: [],
         resumeDocuments: [],
         applicationIntents: [],
-        jobAnalyses: []
+        jobAnalyses: [],
+        interviewSessions: []
       })
     }
     return workspace
@@ -914,6 +988,197 @@ export function registerWorkspaceHandlers(): void {
     return true
   })
 
+  ipcMain.handle(
+    'interview:start',
+    async (_event, companyId: string, jobId: string, questionLimit: number) => {
+      if (!workspace) throw new Error('本地数据尚未加载。')
+      if (activeInterview) throw new Error('已有模拟面试正在进行，请先结束或取消。')
+      const company = workspace.companies.find((item) => item.id === companyId)
+      const job = company?.jobs.find((item) => item.id === jobId)
+      if (!company || !job) throw new Error('岗位已不存在，请刷新后重试。')
+      if (!job.jd.trim()) throw new Error('当前岗位没有 JD，无法进行模拟面试。')
+      const resume = workspace.resume
+      if (!Object.values(resume).some((value) => value.trim()))
+        throw new Error('请先在“简历修改”中完善并保存简历资料。')
+      const limit = Math.min(10, Math.max(1, Math.trunc(Number(questionLimit) || 5)))
+      const controller = new AbortController()
+      activeInterview = controller
+      try {
+        const question = await generateInterviewQuestion(
+          company,
+          job,
+          resume,
+          [],
+          controller.signal
+        )
+        const now = new Date().toISOString()
+        const session: InterviewSession = {
+          id: randomUUID(),
+          companyId,
+          jobId,
+          companyName: company.name,
+          jobTitle: job.title,
+          model: (await getAISettings()).model,
+          createdAt: now,
+          updatedAt: now,
+          status: 'active',
+          questionLimit: limit,
+          exchanges: [],
+          summary: ''
+        }
+        const saved = await mutate((current) => ({
+          ...current,
+          interviewSessions: [session, ...current.interviewSessions].slice(0, 100)
+        }))
+        return { workspace: saved, session, question }
+      } finally {
+        if (activeInterview === controller) activeInterview = null
+      }
+    }
+  )
+
+  ipcMain.handle(
+    'interview:answer',
+    async (_event, sessionId: string, question: string, answer: string) => {
+      if (!workspace) throw new Error('本地数据尚未加载。')
+      if (activeInterview) throw new Error('已有请求正在处理，请稍候。')
+      const session = workspace.interviewSessions.find((item) => item.id === sessionId)
+      if (!session || session.status !== 'active') throw new Error('面试会话不存在或已结束。')
+      const company = workspace.companies.find((item) => item.id === session.companyId)
+      const job = company?.jobs.find((item) => item.id === session.jobId)
+      if (!company || !job) throw new Error('岗位已不存在，请刷新后重试。')
+      const normalizedQuestion = string(question).trim().slice(0, 2000)
+      const normalizedAnswer = string(answer).trim().slice(0, 8000)
+      if (!normalizedQuestion || !normalizedAnswer) throw new Error('问题或回答不能为空。')
+      const exchange: InterviewExchange = {
+        id: randomUUID(),
+        question: normalizedQuestion,
+        answer: normalizedAnswer,
+        feedback: ''
+      }
+      const transcript = session.exchanges.map((entry) => ({
+        question: entry.question,
+        answer: entry.answer
+      }))
+      const isLast = session.exchanges.length + 1 >= session.questionLimit
+      const controller = new AbortController()
+      activeInterview = controller
+      try {
+        const updatedAt = new Date().toISOString()
+        if (isLast) {
+          const { feedback, summary } = await generateInterviewFinish(
+            company,
+            job,
+            workspace.resume,
+            transcript,
+            exchange,
+            controller.signal
+          )
+          exchange.feedback = feedback
+          const saved = await mutate((current) => ({
+            ...current,
+            interviewSessions: current.interviewSessions.map((item) =>
+              item.id === sessionId
+                ? {
+                    ...item,
+                    status: 'completed' as const,
+                    exchanges: [...item.exchanges, exchange],
+                    summary,
+                    updatedAt
+                  }
+                : item
+            )
+          }))
+          const updated = saved.interviewSessions.find((item) => item.id === sessionId)!
+          return {
+            workspace: saved,
+            session: updated,
+            feedback,
+            nextQuestion: null,
+            completed: true
+          }
+        }
+        const { feedback, question: nextQuestion } = await generateInterviewTurn(
+          company,
+          job,
+          workspace.resume,
+          transcript,
+          exchange,
+          controller.signal
+        )
+        exchange.feedback = feedback
+        const saved = await mutate((current) => ({
+          ...current,
+          interviewSessions: current.interviewSessions.map((item) =>
+            item.id === sessionId
+              ? { ...item, exchanges: [...item.exchanges, exchange], updatedAt }
+              : item
+          )
+        }))
+        const updated = saved.interviewSessions.find((item) => item.id === sessionId)!
+        return {
+          workspace: saved,
+          session: updated,
+          feedback,
+          nextQuestion,
+          completed: false
+        }
+      } finally {
+        if (activeInterview === controller) activeInterview = null
+      }
+    }
+  )
+
+  ipcMain.handle('interview:finish', async (_event, sessionId: string) => {
+    if (!workspace) throw new Error('本地数据尚未加载。')
+    if (activeInterview) throw new Error('已有请求正在处理，请稍候。')
+    const session = workspace.interviewSessions.find((item) => item.id === sessionId)
+    if (!session || session.status !== 'active') throw new Error('面试会话不存在或已结束。')
+    const updatedAt = new Date().toISOString()
+    if (!session.exchanges.length) {
+      const saved = await mutate((current) => ({
+        ...current,
+        interviewSessions: current.interviewSessions.map((item) =>
+          item.id === sessionId ? { ...item, status: 'aborted' as const, updatedAt } : item
+        )
+      }))
+      const updated = saved.interviewSessions.find((item) => item.id === sessionId)!
+      return { workspace: saved, session: updated }
+    }
+    const company = workspace.companies.find((item) => item.id === session.companyId)
+    const job = company?.jobs.find((item) => item.id === session.jobId)
+    if (!company || !job) throw new Error('岗位已不存在，请刷新后重试。')
+    const controller = new AbortController()
+    activeInterview = controller
+    try {
+      const summary = await generateInterviewSummary(
+        company,
+        job,
+        workspace.resume,
+        session.exchanges.map((entry) => ({ question: entry.question, answer: entry.answer })),
+        controller.signal
+      )
+      const saved = await mutate((current) => ({
+        ...current,
+        interviewSessions: current.interviewSessions.map((item) =>
+          item.id === sessionId
+            ? { ...item, status: 'completed' as const, summary, updatedAt }
+            : item
+        )
+      }))
+      const updated = saved.interviewSessions.find((item) => item.id === sessionId)!
+      return { workspace: saved, session: updated }
+    } finally {
+      if (activeInterview === controller) activeInterview = null
+    }
+  })
+
+  ipcMain.handle('interview:cancel', () => {
+    if (!activeInterview) return false
+    activeInterview.abort()
+    return true
+  })
+
   ipcMain.handle('workspace:backup', async () => {
     await queue
     if (!workspace) throw new Error('本地数据尚未加载。')
@@ -982,8 +1247,8 @@ export function registerWorkspaceHandlers(): void {
   ipcMain.handle('workspace:clear-all', async () => {
     const task = queue.then(async () => {
       if (!workspace) throw new Error('本地数据尚未加载。')
-      if (importingResume || activeAnalysis)
-        throw new Error('请等待当前简历解析或岗位分析完成后再清除数据。')
+      if (importingResume || activeAnalysis || activeInterview)
+        throw new Error('请等待当前简历解析、岗位分析或模拟面试完成后再清除数据。')
       return clearManagedData()
     })
     queue = task.then(

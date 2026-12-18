@@ -6,6 +6,7 @@ import type {
   AISettings,
   AISettingsUpdate,
   Company,
+  InterviewExchange,
   Job,
   JobAIAnalysis,
   ResumeData
@@ -333,4 +334,165 @@ export async function analyzeJobWithAI(
     gaps: objectList(parsed.gaps, 'reason', 12) as { requirement: string; reason: string }[],
     suggestions: stringList(parsed.suggestions, 10)
   }
+}
+
+type InterviewTranscript = { question: string; answer: string }[]
+
+const interviewPersona =
+  '你是一名谨慎、有依据的模拟面试官。你只能依据给定的岗位 JD 和候选人简历中真实存在的经历提问与评价；不得编造候选人的经历、技能或教育背景，不得虚构岗位要求，也不得把简历未提及的内容当作既定事实。反馈只作为练习参考，不代表真实招聘评价。全程使用简体中文。'
+
+function interviewContext(
+  company: Company,
+  job: Job,
+  resume: ResumeData,
+  transcript: InterviewTranscript,
+  latest?: InterviewExchange
+): Record<string, unknown> {
+  return {
+    company: text(company.name, 300),
+    job: { title: text(job.title, 300), type: text(job.type, 200), jd: text(job.jd, 15_000) },
+    resume: resumeForModel(resume),
+    transcript: transcript.map((entry) => ({
+      question: text(entry.question, 2000),
+      answer: text(entry.answer, 8000)
+    })),
+    ...(latest
+      ? { latest: { question: text(latest.question, 2000), answer: text(latest.answer, 8000) } }
+      : {})
+  }
+}
+
+async function interviewRequest(
+  input: Record<string, unknown>,
+  instruction: string,
+  schema: Record<string, unknown>,
+  signal: AbortSignal
+): Promise<Record<string, unknown>> {
+  const settings = await resolveRequestSettings()
+  const { body } = await request(
+    endpoint(settings.baseUrl, 'responses'),
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${settings.apiKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        model: settings.model,
+        store: false,
+        input: [
+          { role: 'developer', content: `${interviewPersona}\n${instruction}` },
+          { role: 'user', content: JSON.stringify(input) }
+        ],
+        text: {
+          format: { type: 'json_schema', name: 'mock_interview', strict: true, schema }
+        },
+        max_output_tokens: 1200
+      })
+    },
+    signal
+  )
+  let parsed: Record<string, unknown>
+  try {
+    parsed = JSON.parse(outputText(JSON.parse(body))) as Record<string, unknown>
+  } catch {
+    throw new Error('模型返回的面试内容格式无效，请重试或更换模型。')
+  }
+  return parsed
+}
+
+export async function generateInterviewQuestion(
+  company: Company,
+  job: Job,
+  resume: ResumeData,
+  transcript: InterviewTranscript,
+  signal: AbortSignal
+): Promise<string> {
+  const parsed = await interviewRequest(
+    interviewContext(company, job, resume, transcript),
+    '请基于岗位要求与简历中真实存在的经历，提出第一个（或下一个）具体的面试问题。问题要贴近该岗位，不设定简历或 JD 中不存在的前提。',
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: ['question'],
+      properties: { question: { type: 'string' } }
+    },
+    signal
+  )
+  const question = text(parsed.question, 2000)
+  if (!question) throw new Error('模型没有返回有效的问题。')
+  return question
+}
+
+export async function generateInterviewTurn(
+  company: Company,
+  job: Job,
+  resume: ResumeData,
+  transcript: InterviewTranscript,
+  latest: InterviewExchange,
+  signal: AbortSignal
+): Promise<{ feedback: string; question: string }> {
+  const parsed = await interviewRequest(
+    interviewContext(company, job, resume, transcript, latest),
+    '请对候选人的「最新回答」给出有依据的反馈：指出它与岗位 JD、简历经历的关联、亮点和可改进处，并给出下一个面试问题。反馈不得编造简历未提及的内容。',
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: ['feedback', 'question'],
+      properties: { feedback: { type: 'string' }, question: { type: 'string' } }
+    },
+    signal
+  )
+  const feedback = text(parsed.feedback, 4000)
+  const question = text(parsed.question, 2000)
+  if (!feedback || !question) throw new Error('模型没有返回有效的反馈或下一题。')
+  return { feedback, question }
+}
+
+export async function generateInterviewFinish(
+  company: Company,
+  job: Job,
+  resume: ResumeData,
+  transcript: InterviewTranscript,
+  latest: InterviewExchange,
+  signal: AbortSignal
+): Promise<{ feedback: string; summary: string }> {
+  const parsed = await interviewRequest(
+    interviewContext(company, job, resume, transcript, latest),
+    '请对候选人的「最新回答」给出简短反馈，并基于整场面试给出总体总结：概括表现亮点、可提升方向，以及针对该岗位的后续准备建议。总结只基于真实发生的内容。',
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: ['feedback', 'summary'],
+      properties: { feedback: { type: 'string' }, summary: { type: 'string' } }
+    },
+    signal
+  )
+  const feedback = text(parsed.feedback, 4000)
+  const summary = text(parsed.summary, 4000)
+  if (!feedback || !summary) throw new Error('模型没有返回有效的反馈或总结。')
+  return { feedback, summary }
+}
+
+export async function generateInterviewSummary(
+  company: Company,
+  job: Job,
+  resume: ResumeData,
+  transcript: InterviewTranscript,
+  signal: AbortSignal
+): Promise<string> {
+  const parsed = await interviewRequest(
+    interviewContext(company, job, resume, transcript),
+    '请基于整场面试给出总体总结：概括表现亮点、可提升方向，以及针对该岗位的后续准备建议。总结只基于真实发生的内容。',
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: ['summary'],
+      properties: { summary: { type: 'string' } }
+    },
+    signal
+  )
+  const summary = text(parsed.summary, 4000)
+  if (!summary) throw new Error('模型没有返回有效的总结。')
+  return summary
 }

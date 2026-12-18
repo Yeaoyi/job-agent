@@ -62,6 +62,28 @@ export type ResumeVersion = {
   data: ResumeData
 }
 
+export type InterviewExchange = {
+  id: string
+  question: string
+  answer: string
+  feedback: string
+}
+
+export type InterviewSession = {
+  id: string
+  companyId: string
+  jobId: string
+  companyName: string
+  jobTitle: string
+  model: string
+  createdAt: string
+  updatedAt: string
+  status: 'active' | 'completed' | 'aborted'
+  questionLimit: number
+  exchanges: InterviewExchange[]
+  summary: string
+}
+
 export type ApplicationStatus =
   'intent' | 'prepared' | 'opened' | 'filled' | 'sent' | 'communicating' | 'interview' | 'ended'
 
@@ -154,6 +176,7 @@ export type Workspace = {
   applicationIntents: ApplicationIntent[]
   resumeDocuments: ResumeDocument[]
   jobAnalyses: JobAIAnalysis[]
+  interviewSessions: InterviewSession[]
 }
 
 export type LegacyData = { companies?: Company[]; resume?: ResumeData }
@@ -196,6 +219,26 @@ export type WorkspaceAPI = {
     sourceKey: string
   ) => Promise<{ workspace: Workspace; analysis: JobAIAnalysis }>
   cancelJobAnalysis: () => Promise<boolean>
+  startInterview: (
+    companyId: string,
+    jobId: string,
+    questionLimit: number
+  ) => Promise<{ workspace: Workspace; session: InterviewSession; question: string }>
+  answerInterview: (
+    sessionId: string,
+    question: string,
+    answer: string
+  ) => Promise<{
+    workspace: Workspace
+    session: InterviewSession
+    feedback: string
+    nextQuestion: string | null
+    completed: boolean
+  }>
+  finishInterview: (
+    sessionId: string
+  ) => Promise<{ workspace: Workspace; session: InterviewSession }>
+  cancelInterview: () => Promise<boolean>
   backup: () => Promise<boolean>
   restore: () => Promise<Workspace | null>
   clearAllData: () => Promise<Workspace>

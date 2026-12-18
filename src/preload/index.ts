@@ -38,6 +38,12 @@ const api: WorkspaceAPI = {
   analyzeJob: (companyId, jobId, resume, sourceKey) =>
     ipcRenderer.invoke('ai:analyze-job', companyId, jobId, resume, sourceKey),
   cancelJobAnalysis: () => ipcRenderer.invoke('ai:cancel-analysis'),
+  startInterview: (companyId, jobId, questionLimit) =>
+    ipcRenderer.invoke('interview:start', companyId, jobId, questionLimit),
+  answerInterview: (sessionId, question, answer) =>
+    ipcRenderer.invoke('interview:answer', sessionId, question, answer),
+  finishInterview: (sessionId) => ipcRenderer.invoke('interview:finish', sessionId),
+  cancelInterview: () => ipcRenderer.invoke('interview:cancel'),
   backup: () => ipcRenderer.invoke('workspace:backup'),
   restore: () => ipcRenderer.invoke('workspace:restore'),
   clearAllData: () => ipcRenderer.invoke('workspace:clear-all')
