@@ -5,7 +5,9 @@ import {
   LoaderCircle,
   ExternalLink,
   Trash2,
-  Check
+  Check,
+  AlertCircle,
+  X
 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import type { ResumeData, ResumeDocument, Workspace } from '../../../shared/data'
@@ -49,6 +51,10 @@ export default function ResumeUpload(props: Props): ReactNode {
     onConfirmed
   } = props
   const [error, setError] = useState('')
+  const [confirmReview, setConfirmReview] = useState<{
+    selectedLabels: string
+    emptyLabels: string[]
+  } | null>(null)
   const documents = workspace?.resumeDocuments ?? []
   const doc = documents.find((entry) => entry.id === activeId) ?? documents[0]
   const draft = doc
@@ -308,21 +314,7 @@ export default function ResumeUpload(props: Props): ReactNode {
                           ({ key }) => draft.selected.includes(key) && !draft.fields[key].trim()
                         )
                         .map(({ label }) => label)
-                      if (
-                        !window.confirm(
-                          `将已勾选的 ${draft.selected.length} 项（${selectedLabels}）写入简历，未勾选项保留当前草稿，并保存一个新版本。${emptyLabels.length ? `\n注意：${emptyLabels.join('、')}为空，确认将清空这些字段。` : ''}\n请确认已对照原文件完成校对。`
-                        )
-                      )
-                        return
-                      void run(async () => {
-                        const saved = await dataAPI.confirmResumeReview(
-                          doc.id,
-                          draft.fields,
-                          draft.selected,
-                          resume
-                        )
-                        onConfirmed(saved)
-                      })
+                      setConfirmReview({ selectedLabels, emptyLabels })
                     }}
                   >
                     <Check size={15} /> 确认并写入简历
@@ -332,6 +324,94 @@ export default function ResumeUpload(props: Props): ReactNode {
             </>
           )}
         </>
+      )}
+      {confirmReview && doc && draft && (
+        <div
+          className="modal-backdrop review-confirm-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !busy) setConfirmReview(null)
+          }}
+        >
+          <section
+            className="review-confirm-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="review-confirm-title"
+          >
+            <button
+              className="icon-button modal-close"
+              type="button"
+              aria-label="关闭确认窗口"
+              title="关闭"
+              disabled={busy}
+              onClick={() => setConfirmReview(null)}
+            >
+              <X size={18} />
+            </button>
+            <span className="modal-symbol">
+              <ShieldCheck size={20} />
+            </span>
+            <div className="eyebrow">写入前确认</div>
+            <h2 id="review-confirm-title">确认更新当前简历？</h2>
+            <p>这一步会把已勾选的字段写入“简历修改”，并保存一个新的本地历史版本。</p>
+            <div className="review-confirm-summary">
+              <div>
+                <strong>将写入</strong>
+                <span>{confirmReview.selectedLabels}</span>
+              </div>
+              <div>
+                <strong>保持不变</strong>
+                <span>
+                  {resumeFields
+                    .filter(({ key }) => !draft.selected.includes(key))
+                    .map(({ label }) => label)
+                    .join('、') || '无'}
+                </span>
+              </div>
+            </div>
+            {confirmReview.emptyLabels.length > 0 && (
+              <div className="modal-notice review-confirm-warning">
+                <AlertCircle size={16} />
+                <span>{confirmReview.emptyLabels.join('、')}为空，继续后会清空当前对应字段。</span>
+              </div>
+            )}
+            <div className="modal-notice">
+              <ShieldCheck size={16} />
+              <span>仅保存到本机，不会上传原文件，也不会自动补充个人经历。</span>
+            </div>
+            <div className="modal-actions">
+              <button
+                className="button button-secondary"
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmReview(null)}
+              >
+                返回校对
+              </button>
+              <button
+                className="button button-primary"
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    const saved = await dataAPI.confirmResumeReview(
+                      doc.id,
+                      draft.fields,
+                      draft.selected,
+                      resume
+                    )
+                    setConfirmReview(null)
+                    onConfirmed(saved)
+                  })
+                }
+              >
+                <Check size={15} />
+                确认并写入
+              </button>
+            </div>
+          </section>
+        </div>
       )}
     </section>
   )

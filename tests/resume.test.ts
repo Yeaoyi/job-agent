@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { extractResumeFields, mergeReviewedResume, emptyResume } from '../src/shared/resume'
 import { parseResume } from '../src/main/resume-parser'
+import { analyzeJobMatch } from '../src/shared/job-analysis'
+import { isBossJobUrl, prepareBossApplication } from '../src/shared/boss-application'
 
 function textPdf(text: string): Buffer {
   const body = `BT /F1 12 Tf 72 720 Td (${text.replace(/[()\\]/g, '\\$&')}) Tj ET`
@@ -83,4 +85,68 @@ test('extracts text from a valid text PDF locally', async () => {
   const parsed = await parseResume(textPdf('Local Resume Content'), 'pdf')
   assert.match(parsed.rawText, /Local Resume Content/)
   assert.ok(parsed.warnings.some((warning) => warning.includes('PDF 多栏')))
+})
+
+test('analyzes one job against resume facts without inventing a score', () => {
+  const result = analyzeJobMatch(
+    {
+      id: 'job',
+      title: '前端工程师',
+      type: '全职',
+      salary: '',
+      jd: '熟悉 React、TypeScript 和 Git，具备良好的沟通协作能力。',
+      applyUrl: ''
+    },
+    {
+      ...emptyResume,
+      targetRole: '前端开发工程师',
+      experience: '使用 React 和 TypeScript 完成桌面应用开发。',
+      skills: 'Git、组件化开发'
+    }
+  )
+  assert.equal(result.status, 'ready')
+  assert.deepEqual(
+    result.matched.map((item) => item.term),
+    ['React', 'TypeScript', 'Git']
+  )
+  assert.deepEqual(
+    result.missing.map((item) => item.term),
+    ['沟通协作']
+  )
+  assert.equal('score' in result, false)
+})
+
+test('accepts only HTTPS BOSS job links', () => {
+  assert.equal(isBossJobUrl('https://www.zhipin.com/job_detail/example.html'), true)
+  assert.equal(isBossJobUrl('https://m.zhipin.com/job_detail/example.html'), true)
+  assert.equal(isBossJobUrl('http://www.zhipin.com/job_detail/example.html'), false)
+  assert.equal(isBossJobUrl('https://zhipin.com.example.org/job_detail/example.html'), false)
+  assert.equal(isBossJobUrl('javascript:alert(1)'), false)
+})
+
+test('prepares a single BOSS application only from saved resume facts', () => {
+  const preparation = prepareBossApplication(
+    {
+      id: 'company-1',
+      name: '测试企业',
+      industry: '软件',
+      city: '上海',
+      recruitmentUrl: 'https://www.zhipin.com/',
+      jobs: []
+    },
+    {
+      id: 'job-1',
+      title: '前端工程师',
+      type: '校招',
+      salary: '',
+      jd: '熟悉 React',
+      applyUrl: 'https://www.zhipin.com/job_detail/example.html'
+    },
+    { ...emptyResume, name: '测试同学', skills: 'React、TypeScript' }
+  )
+  assert.equal(preparation.isBossUrl, true)
+  assert.match(preparation.greeting, /React、TypeScript/)
+  assert.match(preparation.greeting, /测试企业/)
+  assert.ok(preparation.missingFields.includes('联系电话'))
+  assert.doesNotMatch(preparation.greeting, /电话|邮箱/)
 })

@@ -4,4 +4,11 @@ out
 .DS_Store
 .eslintcache
 *.log*
+*.db
+*.sqlite
+*.sqlite3
+workspace-v1.json
+ai-settings-v1.json
+resume-files/
+.job-agent-backup-*/
 .verification/

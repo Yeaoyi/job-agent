@@ -1,5 +1,5 @@
-appId: com.electron.app
-productName: job-agent
+appId: com.yeaoyi.jobagent
+productName: 秋招投递助手
 directories:
   buildResources: build
 files:
@@ -14,9 +14,12 @@ files:
 asarUnpack:
   - resources/**
 win:
-  executableName: job-agent
+  executableName: QiuzhaoDeliveryAssistant
 nsis:
   artifactName: ${name}-${version}-setup.${ext}
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
   shortcutName: ${productName}
   uninstallDisplayName: ${productName}
   createDesktopShortcut: always
@@ -41,7 +44,9 @@ appImage:
   artifactName: ${name}-${version}.${ext}
 npmRebuild: false
 publish:
-  provider: generic
-  url: https://example.com/auto-updates
+  provider: github
+  owner: Yeaoyi
+  repo: job-agent
+  releaseType: release
 electronDownload:
   mirror: https://npmmirror.com/mirrors/electron/

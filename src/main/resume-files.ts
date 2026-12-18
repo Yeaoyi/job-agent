@@ -1,13 +1,13 @@
-import { app } from 'electron'
 import { Worker } from 'node:worker_threads'
 import { join } from 'node:path'
 import { mkdir, readFile, writeFile, unlink } from 'node:fs/promises'
 import type { ResumeDocument } from '../shared/data'
 import type { ParsedResume } from './resume-parser'
+import { dataDirectory } from './storage'
 
 export const MAX_RESUME_BYTES = 10 * 1024 * 1024
 export const MAX_DOCUMENTS = 10
-const directory = (): string => join(app.getPath('userData'), 'resume-files')
+const directory = (): string => join(dataDirectory(), 'resume-files')
 
 export function originalPath(doc: ResumeDocument): string {
   if (!/^[0-9a-f-]{36}$/i.test(doc.id) || !['pdf', 'docx'].includes(doc.format))

@@ -10,12 +10,17 @@ import {
 import * as XLSX from 'xlsx'
 import {
   ArrowUpRight,
+  AlertCircle,
   BriefcaseBusiness,
   Building2,
   Check,
+  CheckCircle2,
   CircleHelp,
+  ClipboardCopy,
+  ClipboardList,
   FilePenLine,
   FileUp,
+  Globe2,
   Link2,
   MapPin,
   Moon,
@@ -29,15 +34,33 @@ import {
   Trash2,
   Upload,
   Download,
+  FolderOpen,
+  KeyRound,
+  LoaderCircle,
+  RefreshCw,
+  Square,
   X
 } from 'lucide-react'
 import IndustryFilter from './components/IndustryFilter'
 import ResumeUpload, { type ReviewDraft } from './components/ResumeUpload'
 import { emptyResume } from '../../shared/resume'
-import type { Company, Job, ResumeData, Workspace } from '../../shared/data'
+import { analyzeJobMatch } from '../../shared/job-analysis'
+import { analysisSourceKey } from '../../shared/analysis-source'
+import { prepareBossApplication } from '../../shared/boss-application'
+import type {
+  AISettings,
+  ApplicationIntent,
+  ApplicationStatus,
+  BossAssistantEvent,
+  Company,
+  Job,
+  OnlineJobSearchResponse,
+  ResumeData,
+  Workspace
+} from '../../shared/data'
 import { dataAPI } from './workspace-api'
 
-type Page = 'companies' | 'resume-edit' | 'resume-upload' | 'settings'
+type Page = 'companies' | 'resume-edit' | 'resume-upload' | 'applications' | 'settings'
 type Theme = 'light' | 'dark' | 'system'
 type Preferences = {
   localOnly: boolean
@@ -52,7 +75,24 @@ const companiesKey = 'job-agent.companies.v1'
 const themeKey = 'job-agent.theme.v1'
 const resumeKey = 'job-agent.resume.v1'
 const resumeDraftKey = 'job-agent.resume-draft.v1'
+const clearMarkerKey = 'job-agent.last-clear.v1'
 const prefsKey = 'job-agent.preferences.v1'
+const defaultAISettings: AISettings = {
+  baseUrl: 'https://api.openai.com/v1',
+  model: 'gpt-5-mini',
+  hasApiKey: false
+}
+
+const applicationStatusOptions: { value: ApplicationStatus; label: string }[] = [
+  { value: 'intent', label: '已记录' },
+  { value: 'prepared', label: '已准备' },
+  { value: 'opened', label: '已打开' },
+  { value: 'filled', label: '已填入' },
+  { value: 'sent', label: '已发送' },
+  { value: 'communicating', label: '沟通中' },
+  { value: 'interview', label: '面试中' },
+  { value: 'ended', label: '已结束' }
+]
 
 const starterCompanies: Company[] = [
   {
@@ -157,7 +197,7 @@ function App(): ReactNode {
   const agentStatusDescription = initializationError
     ? `本地工作区加载失败：${initializationError}`
     : dataReady
-      ? '本地工作区已就绪；AI 分析与自动网申尚未接入。'
+      ? '本地工作区已就绪；可在岗位详情中主动运行单岗位 AI 分析。'
       : '正在加载本地工作区，请稍候。'
   const [editingCompany, setEditingCompany] = useState<Company | null>(null)
   const [editingJob, setEditingJob] = useState<{ companyId: string; job: Job } | null>(null)
@@ -173,14 +213,54 @@ function App(): ReactNode {
   }))
   const [query, setQuery] = useState('')
   const [industryFilter, setIndustryFilter] = useState('全部行业')
+  const [onlineKeyword, setOnlineKeyword] = useState('')
+  const [onlineCity, setOnlineCity] = useState('')
+  const [onlineSearch, setOnlineSearch] = useState<OnlineJobSearchResponse | null>(null)
+  const [onlineSearchBusy, setOnlineSearchBusy] = useState(false)
+  const [onlineSearchError, setOnlineSearchError] = useState('')
   const [selectedJob, setSelectedJob] = useState<SelectedJob | null>(null)
+  const jobAnalysis = selectedJob ? analyzeJobMatch(selectedJob.job, resume) : null
+  const currentAnalysisSource = selectedJob ? analysisSourceKey(selectedJob.job, resume) : ''
+  const savedAIAnalysis = selectedJob
+    ? (workspace?.jobAnalyses.find((analysis) => analysis.jobId === selectedJob.job.id) ?? null)
+    : null
+  const savedAIHistory = selectedJob
+    ? (workspace?.jobAnalyses.filter((analysis) => analysis.jobId === selectedJob.job.id) ?? [])
+    : []
+  const aiAnalysisStale = Boolean(
+    savedAIAnalysis && savedAIAnalysis.sourceKey !== currentAnalysisSource
+  )
   const [isJobDetailClosing, setIsJobDetailClosing] = useState(false)
   const [applyJob, setApplyJob] = useState<SelectedJob | null>(null)
+  const applicationPreparation = applyJob
+    ? prepareBossApplication(applyJob.company, applyJob.job, resume)
+    : null
+  const [applicationGreeting, setApplicationGreeting] = useState('')
+  const [applicationConfirmed, setApplicationConfirmed] = useState(false)
+  const [applicationBusy, setApplicationBusy] = useState(false)
+  const [applicationFilter, setApplicationFilter] = useState<ApplicationStatus | 'all'>('all')
+  const [applicationQuery, setApplicationQuery] = useState('')
+  const [applicationSavingId, setApplicationSavingId] = useState('')
+  const [bossAssistantEvents, setBossAssistantEvents] = useState<
+    Record<string, BossAssistantEvent>
+  >({})
   const [toast, setToast] = useState('')
   const [resumeBusy, setResumeBusy] = useState(false)
   const [reviewDrafts, setReviewDrafts] = useState<Record<string, ReviewDraft>>({})
   const [reviewDocumentId, setReviewDocumentId] = useState('')
   const [savedResume, setSavedResume] = useState(false)
+  const [aiSettings, setAISettings] = useState<AISettings>(defaultAISettings)
+  const [apiKeyDraft, setApiKeyDraft] = useState('')
+  const [aiSettingsBusy, setAISettingsBusy] = useState(false)
+  const [aiAnalysisBusy, setAIAnalysisBusy] = useState(false)
+  const [aiAnalysisError, setAIAnalysisError] = useState('')
+  const [aiConsentOpen, setAIConsentOpen] = useState(false)
+  const [dataDirectory, setDataDirectory] = useState('读取中…')
+  const [dataDirectoryTarget, setDataDirectoryTarget] = useState('')
+  const [dataDirectoryBusy, setDataDirectoryBusy] = useState(false)
+  const [clearDataOpen, setClearDataOpen] = useState(false)
+  const [clearDataConfirmation, setClearDataConfirmation] = useState('')
+  const [clearDataBusy, setClearDataBusy] = useState(false)
   const [sidebarHovered, setSidebarHovered] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const jobDetailCloseTimer = useRef<number | null>(null)
@@ -192,6 +272,13 @@ function App(): ReactNode {
     if (nextPage === requestedPage.current) return
     requestedPage.current = nextPage
     setPage(nextPage)
+  }
+
+  const openApplicationPreparation = (selection: SelectedJob): void => {
+    const preparation = prepareBossApplication(selection.company, selection.job, resume)
+    setApplyJob(selection)
+    setApplicationGreeting(preparation.greeting)
+    setApplicationConfirmed(false)
   }
 
   const closeJobDetails = useCallback(
@@ -214,6 +301,57 @@ function App(): ReactNode {
     media.addEventListener('change', update)
     return () => media.removeEventListener('change', update)
   }, [])
+  useEffect(() => {
+    let active = true
+    dataAPI
+      .getAISettings()
+      .then((settings) => {
+        if (active) setAISettings(settings)
+      })
+      .catch((error) => {
+        if (active) setToast(`读取模型配置失败：${errorMessage(error)}`)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+  useEffect(() => {
+    dataAPI
+      .getDataDirectory()
+      .then(setDataDirectory)
+      .catch(() => setDataDirectory('无法读取数据目录'))
+  }, [])
+
+  useEffect(
+    () =>
+      dataAPI.onBossApplicationStatus((event) => {
+        setBossAssistantEvents((current) => ({ ...current, [event.applicationId]: event }))
+        if (event.status === 'filled') {
+          setWorkspace((current) =>
+            current
+              ? {
+                  ...current,
+                  applicationIntents: current.applicationIntents.map((item) =>
+                    item.id === event.applicationId &&
+                    ['intent', 'prepared', 'opened'].includes(item.status)
+                      ? {
+                          ...item,
+                          status: 'filled',
+                          filledAt: event.at,
+                          updatedAt: event.at
+                        }
+                      : item
+                  )
+                }
+              : current
+          )
+        }
+        if (event.status === 'filled' || event.status === 'manual-required') {
+          setToast(event.message)
+        }
+      }),
+    []
+  )
 
   useEffect(() => {
     const update = (): void => {
@@ -243,9 +381,19 @@ function App(): ReactNode {
       })
       .then((loaded) => {
         if (!active) return
+        const sawNewClear = Boolean(
+          loaded.clearedAt && localStorage.getItem(clearMarkerKey) !== loaded.clearedAt
+        )
+        if (sawNewClear) {
+          localStorage.removeItem(resumeDraftKey)
+          localStorage.setItem(clearMarkerKey, loaded.clearedAt!)
+        }
         setWorkspace(loaded)
         setCompanies(loaded.companies)
-        setResume({ ...emptyResume, ...readSaved(resumeDraftKey, loaded.resume) })
+        setResume({
+          ...emptyResume,
+          ...(sawNewClear ? loaded.resume : readSaved(resumeDraftKey, loaded.resume))
+        })
         localStorage.removeItem(companiesKey)
         localStorage.removeItem(resumeKey)
         setDataReady(true)
@@ -310,11 +458,34 @@ function App(): ReactNode {
     })
   }, [companies, industryFilter, query])
   const jobCount = companies.reduce((total, company) => total + company.jobs.length, 0)
+  const visibleApplications = useMemo(() => {
+    const needle = applicationQuery.trim().toLocaleLowerCase()
+    return (workspace?.applicationIntents ?? []).filter((item) => {
+      const matchesStatus = applicationFilter === 'all' || item.status === applicationFilter
+      const text = `${item.companyName} ${item.jobTitle} ${item.note ?? ''}`.toLocaleLowerCase()
+      return matchesStatus && (!needle || text.includes(needle))
+    })
+  }, [applicationFilter, applicationQuery, workspace?.applicationIntents])
 
   const saveCompanies = async (next: Company[]): Promise<void> => {
     const saved = await dataAPI.saveCompanies(next)
     setCompanies(saved.companies)
     setWorkspace(saved)
+  }
+
+  const searchJobsOnline = async (): Promise<void> => {
+    if (!onlineKeyword.trim() || onlineSearchBusy) return
+    setOnlineSearchBusy(true)
+    setOnlineSearchError('')
+    try {
+      const result = await dataAPI.searchJobsOnline(onlineKeyword, onlineCity)
+      setOnlineSearch(result)
+    } catch (error) {
+      setOnlineSearchError(errorMessage(error))
+      setOnlineSearch(null)
+    } finally {
+      setOnlineSearchBusy(false)
+    }
   }
 
   const saveResume = async (): Promise<void> => {
@@ -325,6 +496,182 @@ function App(): ReactNode {
       setToast('简历资料已保存为新版本。')
     } catch (error) {
       setToast(`保存失败：${errorMessage(error)}`)
+    }
+  }
+
+  const saveModelSettings = async (): Promise<void> => {
+    setAISettingsBusy(true)
+    try {
+      const saved = await dataAPI.saveAISettings({
+        baseUrl: aiSettings.baseUrl,
+        model: aiSettings.model,
+        ...(apiKeyDraft.trim() ? { apiKey: apiKeyDraft.trim() } : {})
+      })
+      setAISettings(saved)
+      setApiKeyDraft('')
+      setToast('模型配置已安全保存。')
+    } catch (error) {
+      setToast(`模型配置保存失败：${errorMessage(error)}`)
+    } finally {
+      setAISettingsBusy(false)
+    }
+  }
+
+  const testModelConnection = async (): Promise<void> => {
+    setAISettingsBusy(true)
+    try {
+      await dataAPI.testAIConnection({
+        baseUrl: aiSettings.baseUrl,
+        model: aiSettings.model,
+        ...(apiKeyDraft.trim() ? { apiKey: apiKeyDraft.trim() } : {})
+      })
+      setToast('模型服务连接成功。')
+    } catch (error) {
+      setToast(`连接测试失败：${errorMessage(error)}`)
+    } finally {
+      setAISettingsBusy(false)
+    }
+  }
+
+  const runAIAnalysis = async (): Promise<void> => {
+    if (!selectedJob || aiAnalysisBusy) return
+    setAIAnalysisBusy(true)
+    setAIAnalysisError('')
+    try {
+      const result = await dataAPI.analyzeJob(
+        selectedJob.company.id,
+        selectedJob.job.id,
+        resume,
+        analysisSourceKey(selectedJob.job, resume)
+      )
+      setWorkspace(result.workspace)
+      setToast('AI 岗位分析已完成并保存在本机。')
+    } catch (error) {
+      const message = errorMessage(error)
+      setAIAnalysisError(message)
+      if (message !== '分析已取消。') setToast(`AI 分析失败：${message}`)
+    } finally {
+      setAIAnalysisBusy(false)
+    }
+  }
+
+  const chooseDataDirectory = async (): Promise<void> => {
+    try {
+      const selected = await dataAPI.chooseDataDirectory()
+      if (selected && selected !== dataDirectory) setDataDirectoryTarget(selected)
+      else if (selected) setToast('所选目录已经是当前数据目录。')
+    } catch (error) {
+      setToast(`选择目录失败：${errorMessage(error)}`)
+    }
+  }
+
+  const switchDataDirectory = async (): Promise<void> => {
+    if (!dataDirectoryTarget || dataDirectoryBusy) return
+    setDataDirectoryBusy(true)
+    try {
+      const switched = await dataAPI.switchDataDirectory(dataDirectoryTarget)
+      setDataDirectory(switched.directory)
+      setWorkspace(switched.workspace)
+      setCompanies(switched.workspace.companies)
+      setResume(switched.workspace.resume)
+      setSavedResume(true)
+      setDataDirectoryTarget('')
+      setToast('数据目录已切换，原目录中的数据仍保留。')
+    } catch (error) {
+      setToast(`切换数据目录失败：${errorMessage(error)}`)
+    } finally {
+      setDataDirectoryBusy(false)
+    }
+  }
+
+  const clearAllData = async (): Promise<void> => {
+    if (clearDataConfirmation !== '清除' || clearDataBusy) return
+    setClearDataBusy(true)
+    try {
+      const cleared = await dataAPI.clearAllData()
+      setWorkspace(cleared)
+      setCompanies([])
+      setResume({ ...emptyResume })
+      setReviewDrafts({})
+      setReviewDocumentId('')
+      setSavedResume(false)
+      setAISettings(defaultAISettings)
+      setApiKeyDraft('')
+      setSelectedJob(null)
+      setApplyJob(null)
+      localStorage.removeItem(companiesKey)
+      localStorage.removeItem(resumeKey)
+      localStorage.removeItem(resumeDraftKey)
+      localStorage.removeItem('job-agent.preview-workspace.v1')
+      if (cleared.clearedAt) localStorage.setItem(clearMarkerKey, cleared.clearedAt)
+      setClearDataConfirmation('')
+      setClearDataOpen(false)
+      setToast('本地业务数据与模型配置已清除。')
+    } catch (error) {
+      setToast(`清除失败，原数据已保留：${errorMessage(error)}`)
+    } finally {
+      setClearDataBusy(false)
+    }
+  }
+
+  const startBossApplication = async (): Promise<void> => {
+    if (!applyJob || !applicationPreparation || applicationBusy) return
+    if (!preferences.saveHistory) {
+      setToast('请先在设置中开启“保存单岗位投递记录”。')
+      return
+    }
+    setApplicationBusy(true)
+    try {
+      const saved = await dataAPI.startBossApplication(
+        applyJob.company.id,
+        applyJob.job.id,
+        applicationGreeting
+      )
+      setWorkspace(saved)
+      setApplyJob(null)
+      setToast('开场语已复制，已打开 BOSS 辅助窗口；请确认登录、岗位与最终发送内容。')
+    } catch (error) {
+      setToast(`打开 BOSS 直聘失败：${errorMessage(error)}`)
+    } finally {
+      setApplicationBusy(false)
+    }
+  }
+
+  const updateApplication = async (
+    intent: ApplicationIntent,
+    update: { status?: ApplicationStatus; note?: string }
+  ): Promise<void> => {
+    if (applicationSavingId) return
+    setApplicationSavingId(intent.id)
+    try {
+      setWorkspace(await dataAPI.updateApplication(intent.id, update))
+      setToast('投递记录已更新。')
+    } catch (error) {
+      setToast(`更新投递记录失败：${errorMessage(error)}`)
+    } finally {
+      setApplicationSavingId('')
+    }
+  }
+
+  const controlBossApplication = async (
+    intent: ApplicationIntent,
+    action: 'refill' | 'copy' | 'stop'
+  ): Promise<void> => {
+    try {
+      const handled = await dataAPI.controlBossApplication(intent.id, action)
+      if (!handled) {
+        setToast(action === 'copy' ? '开场语已无法复制，请重新打开岗位。' : '辅助窗口当前未打开。')
+        return
+      }
+      setToast(
+        action === 'refill'
+          ? '正在重新查找并填入沟通框。'
+          : action === 'copy'
+            ? '开场语已复制。'
+            : '已停止本次 BOSS 辅助。'
+      )
+    } catch (error) {
+      setToast(`操作失败：${errorMessage(error)}`)
     }
   }
 
@@ -530,8 +877,8 @@ function App(): ReactNode {
             <Sparkles size={17} strokeWidth={2.2} />
           </div>
           <div className="brand-copy">
-            <strong>求职 Agent</strong>
-            <span>PERSONAL WORKSPACE</span>
+            <strong>秋招投递助手</strong>
+            <span>PERSONAL JOB SEARCH</span>
           </div>
         </div>
 
@@ -554,6 +901,12 @@ function App(): ReactNode {
             icon={<FileUp size={17} />}
             label="简历上传"
             onClick={() => navigateTo('resume-upload')}
+          />
+          <NavButton
+            active={page === 'applications'}
+            icon={<ClipboardList size={17} />}
+            label="投递记录"
+            onClick={() => navigateTo('applications')}
           />
         </nav>
 
@@ -601,7 +954,7 @@ function App(): ReactNode {
       <main className="main-panel">
         <header className="topbar">
           <div className="breadcrumb">
-            <span>求职 Agent</span>
+            <span>秋招投递助手</span>
             <span className="crumb-divider">/</span>
             <strong>{pageTitle(page)}</strong>
           </div>
@@ -692,6 +1045,100 @@ function App(): ReactNode {
                   <span>可导入 .xlsx、.xls、.csv 企业与岗位清单</span>
                 </div>
               </div>
+
+              <section className="online-search-panel" aria-labelledby="online-search-title">
+                <div className="online-search-heading">
+                  <div>
+                    <div className="eyebrow">智联招聘公开职位</div>
+                    <h2 id="online-search-title">在线查找岗位</h2>
+                    <p>
+                      搜索公开职位卡片并在这里预览要求摘要；打开链接前请自行核对发布时间和岗位信息。
+                    </p>
+                  </div>
+                  {onlineSearch && (
+                    <span className="online-search-time">
+                      最近搜索 {new Date(onlineSearch.searchedAt).toLocaleTimeString('zh-CN')}
+                    </span>
+                  )}
+                </div>
+                <div className="online-search-form">
+                  <label className="online-search-field online-search-field-keyword">
+                    <span>岗位或关键词</span>
+                    <div className="search-control">
+                      <Search size={16} />
+                      <input
+                        value={onlineKeyword}
+                        maxLength={80}
+                        onChange={(event) => setOnlineKeyword(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') void searchJobsOnline()
+                        }}
+                        placeholder={resume.targetRole || '例如：前端开发工程师'}
+                        aria-label="在线搜索岗位或关键词"
+                      />
+                    </div>
+                  </label>
+                  <label className="online-search-field">
+                    <span>城市（可选）</span>
+                    <input
+                      value={onlineCity}
+                      maxLength={40}
+                      onChange={(event) => setOnlineCity(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') void searchJobsOnline()
+                      }}
+                      placeholder={resume.city || '例如：上海'}
+                      aria-label="在线搜索城市"
+                    />
+                  </label>
+                  <button
+                    className="button button-primary online-search-button"
+                    disabled={!onlineKeyword.trim() || onlineSearchBusy}
+                    onClick={() => void searchJobsOnline()}
+                  >
+                    {onlineSearchBusy ? (
+                      <LoaderCircle className="spin" size={15} />
+                    ) : (
+                      <Globe2 size={15} />
+                    )}
+                    {onlineSearchBusy ? '搜索中' : '在线搜索'}
+                  </button>
+                </div>
+                {onlineSearchError && <div className="inline-error">{onlineSearchError}</div>}
+                {onlineSearch && (
+                  <div className="online-search-results">
+                    <div className="online-search-result-summary">
+                      <span>“{onlineSearch.query}”</span>
+                      <span>找到 {onlineSearch.results.length} 条公开职位结果</span>
+                    </div>
+                    {onlineSearch.results.length ? (
+                      <div className="online-search-result-list">
+                        {onlineSearch.results.map((result) => (
+                          <article className="online-search-result" key={result.id}>
+                            <div>
+                              <span>{result.source}</span>
+                              <h3>{result.title}</h3>
+                              {result.summary && <p>{result.summary}</p>}
+                            </div>
+                            <a
+                              className="button button-subtle"
+                              href={result.url}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              打开链接 <ArrowUpRight size={14} />
+                            </a>
+                          </article>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="online-search-empty">
+                        未找到公开职位结果，请更换关键词或城市后重试。
+                      </p>
+                    )}
+                  </div>
+                )}
+              </section>
 
               <div className="list-toolbar">
                 <div className="search-control">
@@ -809,7 +1256,7 @@ function App(): ReactNode {
                                 </button>
                                 <button
                                   className="button button-apply"
-                                  onClick={() => setApplyJob({ company, job })}
+                                  onClick={() => openApplicationPreparation({ company, job })}
                                 >
                                   <ArrowUpRight size={15} />
                                   投递
@@ -1008,6 +1455,160 @@ function App(): ReactNode {
             />
           )}
 
+          {page === 'applications' && (
+            <section className="content applications-page">
+              <div className="page-heading">
+                <div>
+                  <div className="eyebrow">单岗位进度</div>
+                  <h1>投递记录</h1>
+                  <p>跟踪每次主动发起的申请；“已发送”及后续状态由你确认。</p>
+                </div>
+                <span className="application-total">
+                  {workspace?.applicationIntents.length ?? 0} 条记录
+                </span>
+              </div>
+              <div className="application-toolbar">
+                <div className="search-control">
+                  <Search size={16} />
+                  <input
+                    value={applicationQuery}
+                    onChange={(event) => setApplicationQuery(event.target.value)}
+                    placeholder="搜索企业、岗位或备注"
+                    aria-label="搜索投递记录"
+                  />
+                </div>
+                <label className="application-filter">
+                  <span>状态</span>
+                  <select
+                    value={applicationFilter}
+                    onChange={(event) =>
+                      setApplicationFilter(event.target.value as ApplicationStatus | 'all')
+                    }
+                  >
+                    <option value="all">全部状态</option>
+                    {applicationStatusOptions.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <div className="application-records">
+                {visibleApplications.length ? (
+                  visibleApplications.map((intent) => {
+                    const assistant =
+                      bossAssistantEvents[intent.id] ??
+                      (intent.assistantStatus
+                        ? {
+                            applicationId: intent.id,
+                            status: intent.assistantStatus,
+                            message: intent.assistantMessage ?? intent.assistantStatus,
+                            at: intent.assistantUpdatedAt ?? intent.updatedAt
+                          }
+                        : undefined)
+                    const resumeVersion = workspace?.resumeVersions.find(
+                      (version) => version.id === intent.resumeVersionId
+                    )
+                    return (
+                      <article className="application-record" key={intent.id}>
+                        <div className="application-record-head">
+                          <div>
+                            <span className="application-platform">BOSS 直聘</span>
+                            <h2>{intent.jobTitle}</h2>
+                            <p>{intent.companyName}</p>
+                          </div>
+                          <label className="application-status-select">
+                            <span>当前状态</span>
+                            <select
+                              value={intent.status}
+                              disabled={applicationSavingId === intent.id}
+                              onChange={(event) =>
+                                void updateApplication(intent, {
+                                  status: event.target.value as ApplicationStatus
+                                })
+                              }
+                            >
+                              {applicationStatusOptions.map((option) => (
+                                <option key={option.value} value={option.value}>
+                                  {option.label}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+                        <div className="application-record-meta">
+                          <span>创建于 {new Date(intent.createdAt).toLocaleString('zh-CN')}</span>
+                          <span>更新于 {new Date(intent.updatedAt).toLocaleString('zh-CN')}</span>
+                          <span>
+                            简历版本：
+                            {resumeVersion
+                              ? new Date(resumeVersion.createdAt).toLocaleString('zh-CN')
+                              : '未关联'}
+                          </span>
+                        </div>
+                        {assistant && (
+                          <div className={`assistant-status is-${assistant.status}`} role="status">
+                            <span className="state-dot" aria-hidden="true" />
+                            <strong>{assistant.message}</strong>
+                            <time>{new Date(assistant.at).toLocaleTimeString('zh-CN')}</time>
+                          </div>
+                        )}
+                        {intent.greeting && (
+                          <details className="application-greeting-detail">
+                            <summary>查看本次开场语</summary>
+                            <p>{intent.greeting}</p>
+                          </details>
+                        )}
+                        <label className="application-note">
+                          <span>跟进备注</span>
+                          <textarea
+                            key={`${intent.id}-${intent.note ?? ''}`}
+                            defaultValue={intent.note ?? ''}
+                            rows={2}
+                            maxLength={2000}
+                            placeholder="记录回复、面试时间或后续事项"
+                            onBlur={(event) => {
+                              if (event.target.value.trim() !== (intent.note ?? ''))
+                                void updateApplication(intent, { note: event.target.value })
+                            }}
+                          />
+                        </label>
+                        <div className="application-record-actions">
+                          <button
+                            className="button button-subtle"
+                            disabled={!intent.greeting}
+                            onClick={() => void controlBossApplication(intent, 'copy')}
+                          >
+                            <ClipboardCopy size={14} /> 复制开场语
+                          </button>
+                          <button
+                            className="button button-subtle"
+                            onClick={() => void controlBossApplication(intent, 'refill')}
+                          >
+                            <RefreshCw size={14} /> 重新填入
+                          </button>
+                          <button
+                            className="button button-subtle"
+                            onClick={() => void controlBossApplication(intent, 'stop')}
+                          >
+                            <Square size={13} /> 停止辅助
+                          </button>
+                        </div>
+                      </article>
+                    )
+                  })
+                ) : (
+                  <div className="application-empty">
+                    <ClipboardList size={28} />
+                    <strong>没有符合条件的投递记录</strong>
+                    <span>从企业浏览中打开一个岗位并主动点击“投递此岗位”。</span>
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
           {page === 'settings' && (
             <section className="content narrow-content settings-page">
               <div className="page-heading">
@@ -1015,6 +1616,85 @@ function App(): ReactNode {
                   <div className="eyebrow">偏好与隐私</div>
                   <h1>设置</h1>
                   <p>调整界面外观和个人数据处理偏好。</p>
+                </div>
+              </div>
+              <div className="settings-section">
+                <div className="section-title">
+                  <div>
+                    <h2>AI 模型</h2>
+                    <p>配置 OpenAI Responses API 或兼容服务，用于你主动触发的单岗位分析。</p>
+                  </div>
+                  <span className={`connection-badge${aiSettings.hasApiKey ? ' is-ready' : ''}`}>
+                    <span />
+                    {aiSettings.hasApiKey ? '凭据已保存' : '尚未配置'}
+                  </span>
+                </div>
+                <div className="model-settings-grid">
+                  <label className="form-field field-wide">
+                    <span>服务地址</span>
+                    <input
+                      value={aiSettings.baseUrl}
+                      onChange={(event) =>
+                        setAISettings((current) => ({
+                          ...current,
+                          baseUrl: event.target.value
+                        }))
+                      }
+                      placeholder="https://api.openai.com/v1"
+                      spellCheck={false}
+                    />
+                  </label>
+                  <label className="form-field">
+                    <span>模型名称</span>
+                    <input
+                      value={aiSettings.model}
+                      onChange={(event) =>
+                        setAISettings((current) => ({ ...current, model: event.target.value }))
+                      }
+                      placeholder="gpt-5-mini"
+                      spellCheck={false}
+                    />
+                  </label>
+                  <label className="form-field">
+                    <span>API Key</span>
+                    <div className="secret-input">
+                      <KeyRound size={14} />
+                      <input
+                        type="password"
+                        value={apiKeyDraft}
+                        onChange={(event) => setApiKeyDraft(event.target.value)}
+                        placeholder={
+                          aiSettings.hasApiKey ? '已加密保存；留空表示不更改' : '输入 API Key'
+                        }
+                        autoComplete="new-password"
+                        spellCheck={false}
+                      />
+                    </div>
+                  </label>
+                </div>
+                <div className="model-settings-note">
+                  <ShieldCheck size={14} />
+                  <span>
+                    Key 由 Windows 系统加密后保存在本机，不写入备份或
+                    Git。连接测试只读取模型列表，不发送简历。
+                  </span>
+                </div>
+                <div className="data-actions model-settings-actions">
+                  <button
+                    className="button button-secondary"
+                    disabled={aiSettingsBusy}
+                    onClick={() => void testModelConnection()}
+                  >
+                    {aiSettingsBusy && <LoaderCircle className="spin" size={14} />}
+                    测试连接
+                  </button>
+                  <button
+                    className="button button-primary"
+                    disabled={aiSettingsBusy}
+                    onClick={() => void saveModelSettings()}
+                  >
+                    保存模型配置
+                  </button>
                 </div>
               </div>
               <div className="settings-section">
@@ -1049,12 +1729,12 @@ function App(): ReactNode {
                 <div className="section-title">
                   <div>
                     <h2>隐私与 Agent 行为</h2>
-                    <p>首版仅保存偏好；真实投递流程尚未接入。</p>
+                    <p>控制 AI 分析和单岗位网申辅助的本地记录方式。</p>
                   </div>
                 </div>
                 <PreferenceRow
                   title="数据默认保存在本机"
-                  description="不将简历和企业清单发送到服务端。"
+                  description="企业与简历默认仅本机保存；AI 分析仅在你逐次确认后发送必要字段。"
                   checked={preferences.localOnly}
                   onChange={(checked) =>
                     setPreferences((current) => ({ ...current, localOnly: checked }))
@@ -1081,7 +1761,7 @@ function App(): ReactNode {
                 <div className="section-title">
                   <div>
                     <h2>应用信息</h2>
-                    <p>求职 Agent · Windows 桌面应用</p>
+                    <p>秋招投递助手 · Windows 桌面应用</p>
                   </div>
                   <span className="version-tag">初步体验版 0.1</span>
                 </div>
@@ -1091,7 +1771,7 @@ function App(): ReactNode {
                 </div>
                 <div className="about-row">
                   <span>自动网申</span>
-                  <strong className="coming-soon">尚未连接招聘平台</strong>
+                  <strong>BOSS 直聘 · 单岗位受控辅助</strong>
                 </div>
               </div>
               <div className="settings-section">
@@ -1146,24 +1826,51 @@ function App(): ReactNode {
                     <Upload size={15} /> 从备份恢复
                   </button>
                 </div>
-                <div className="section-title history-heading">
+                <div className="data-location-row">
                   <div>
-                    <h2>投递意向</h2>
-                    <p>仅是本地记录，不代表已提交网申。</p>
+                    <strong>实际数据目录</strong>
+                    <span>{dataDirectory}</span>
                   </div>
+                  <button
+                    className="button button-secondary"
+                    disabled={dataDirectory === '读取中…'}
+                    onClick={async () => {
+                      try {
+                        await dataAPI.openDataDirectory()
+                      } catch (error) {
+                        setToast(`打开失败：${errorMessage(error)}`)
+                      }
+                    }}
+                  >
+                    <FolderOpen size={14} /> 打开目录
+                  </button>
                 </div>
-                {workspace?.applicationIntents.length ? (
-                  workspace.applicationIntents.map((intent) => (
-                    <div className="about-row" key={intent.id}>
-                      <span>
-                        {intent.companyName} · {intent.jobTitle}
-                      </span>
-                      <strong>{new Date(intent.createdAt).toLocaleDateString('zh-CN')}</strong>
-                    </div>
-                  ))
-                ) : (
-                  <p className="muted-meta">暂无投递意向。</p>
-                )}
+                <div className="data-location-actions">
+                  <p>可迁移到任意可写文件夹，例如项目目录。切换时会复制当前数据，原目录会保留。</p>
+                  <button
+                    className="button button-secondary"
+                    disabled={!dataReady || dataDirectoryBusy || resumeBusy}
+                    onClick={() => void chooseDataDirectory()}
+                  >
+                    <FolderOpen size={14} /> 更改数据位置
+                  </button>
+                </div>
+                <div className="data-clear-row">
+                  <div>
+                    <strong>清除本地业务数据</strong>
+                    <p>删除企业岗位、简历、投递记录和模型配置；主题与侧栏偏好保留。</p>
+                  </div>
+                  <button
+                    className="button button-danger"
+                    disabled={!dataReady || clearDataBusy || resumeBusy || aiAnalysisBusy}
+                    onClick={() => {
+                      setClearDataConfirmation('')
+                      setClearDataOpen(true)
+                    }}
+                  >
+                    <Trash2 size={14} /> 清除数据
+                  </button>
+                </div>
               </div>
               <div className="settings-help">
                 <CircleHelp size={16} />
@@ -1222,9 +1929,60 @@ function App(): ReactNode {
                   </span>
                   <h3>Agent 岗位分析</h3>
                 </div>
-                <p>
-                  添加简历资料并接入分析能力后，这里将展示岗位要求、匹配依据和经历差距。当前不会生成虚构的匹配分数。
-                </p>
+                <div className="analysis-label">
+                  <span>本地规则分析</span>
+                  <small>不上传简历 · 不生成虚构分数</small>
+                </div>
+                <p>{jobAnalysis?.summary}</p>
+                {jobAnalysis?.status === 'ready' && (
+                  <>
+                    <div className="analysis-columns">
+                      <div>
+                        <h4>
+                          <CheckCircle2 size={14} /> 已找到依据
+                        </h4>
+                        {jobAnalysis.matched.length ? (
+                          jobAnalysis.matched.map((item) => (
+                            <div className="analysis-item" key={item.term}>
+                              <strong>{item.term}</strong>
+                              <span>{item.evidence}</span>
+                            </div>
+                          ))
+                        ) : (
+                          <span className="analysis-empty">暂未找到对应文字依据</span>
+                        )}
+                      </div>
+                      <div>
+                        <h4>
+                          <AlertCircle size={14} /> 待核对要求
+                        </h4>
+                        {jobAnalysis.missing.length ? (
+                          jobAnalysis.missing.map((item) => (
+                            <div className="analysis-item" key={item.term}>
+                              <strong>{item.term}</strong>
+                              <span>{item.evidence}</span>
+                            </div>
+                          ))
+                        ) : (
+                          <span className="analysis-empty">未发现已识别的缺口</span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="analysis-suggestions">
+                      <strong>下一步建议</strong>
+                      {jobAnalysis.suggestions.slice(0, 3).map((suggestion) => (
+                        <span key={suggestion}>{suggestion}</span>
+                      ))}
+                    </div>
+                  </>
+                )}
+                {jobAnalysis?.status !== 'ready' && (
+                  <div className="analysis-suggestions">
+                    {jobAnalysis?.suggestions.map((suggestion) => (
+                      <span key={suggestion}>{suggestion}</span>
+                    ))}
+                  </div>
+                )}
                 <button
                   className="text-action"
                   onClick={() => {
@@ -1233,6 +1991,130 @@ function App(): ReactNode {
                 >
                   完善简历资料 <ArrowUpRight size={14} />
                 </button>
+              </section>
+              <section className="drawer-section ai-deep-analysis">
+                <div className="agent-preview-heading">
+                  <span className="agent-icon">
+                    <Sparkles size={15} />
+                  </span>
+                  <div>
+                    <h3>AI 深度分析</h3>
+                    <small>由你主动触发 · 姓名、电话和邮箱不会发送</small>
+                  </div>
+                </div>
+                {savedAIAnalysis ? (
+                  <>
+                    <div className="ai-analysis-meta">
+                      <span>{savedAIAnalysis.model}</span>
+                      <span>
+                        {new Date(savedAIAnalysis.createdAt).toLocaleString('zh-CN', {
+                          month: '2-digit',
+                          day: '2-digit',
+                          hour: '2-digit',
+                          minute: '2-digit'
+                        })}
+                      </span>
+                      {aiAnalysisStale && <strong>简历或 JD 已变化，建议重新分析</strong>}
+                    </div>
+                    <p>{savedAIAnalysis.summary}</p>
+                    {savedAIAnalysis.requirements.length > 0 && (
+                      <div className="requirement-tags">
+                        {savedAIAnalysis.requirements.map((requirement) => (
+                          <span key={requirement}>{requirement}</span>
+                        ))}
+                      </div>
+                    )}
+                    <div className="analysis-columns">
+                      <div>
+                        <h4>
+                          <CheckCircle2 size={14} /> 简历依据
+                        </h4>
+                        {savedAIAnalysis.matched.length ? (
+                          savedAIAnalysis.matched.map((item) => (
+                            <div
+                              className="analysis-item"
+                              key={`${item.requirement}-${item.evidence}`}
+                            >
+                              <strong>{item.requirement}</strong>
+                              <span>{item.evidence}</span>
+                            </div>
+                          ))
+                        ) : (
+                          <span className="analysis-empty">暂未找到明确依据</span>
+                        )}
+                      </div>
+                      <div>
+                        <h4>
+                          <AlertCircle size={14} /> 待核对
+                        </h4>
+                        {savedAIAnalysis.gaps.length ? (
+                          savedAIAnalysis.gaps.map((item) => (
+                            <div
+                              className="analysis-item"
+                              key={`${item.requirement}-${item.reason}`}
+                            >
+                              <strong>{item.requirement}</strong>
+                              <span>{item.reason}</span>
+                            </div>
+                          ))
+                        ) : (
+                          <span className="analysis-empty">暂无待核对项</span>
+                        )}
+                      </div>
+                    </div>
+                    {savedAIAnalysis.suggestions.length > 0 && (
+                      <div className="analysis-suggestions">
+                        <strong>简历优化建议</strong>
+                        {savedAIAnalysis.suggestions.map((suggestion) => (
+                          <span key={suggestion}>{suggestion}</span>
+                        ))}
+                      </div>
+                    )}
+                    {savedAIHistory.length > 1 && (
+                      <details className="ai-analysis-history">
+                        <summary>查看本岗位历史分析（{savedAIHistory.length - 1}）</summary>
+                        {savedAIHistory.slice(1).map((analysis) => (
+                          <div className="ai-history-entry" key={analysis.id}>
+                            <div>
+                              <strong>{analysis.model}</strong>
+                              <time>{new Date(analysis.createdAt).toLocaleString('zh-CN')}</time>
+                            </div>
+                            <p>{analysis.summary}</p>
+                          </div>
+                        ))}
+                      </details>
+                    )}
+                  </>
+                ) : (
+                  <p>尚未运行 AI 分析。现有本地规则分析仍可继续使用且不会产生费用。</p>
+                )}
+                {aiAnalysisError && <div className="inline-error">{aiAnalysisError}</div>}
+                <div className="ai-analysis-actions">
+                  {aiAnalysisBusy ? (
+                    <button
+                      className="button button-secondary"
+                      onClick={() => void dataAPI.cancelJobAnalysis()}
+                    >
+                      <LoaderCircle className="spin" size={14} /> 取消分析
+                    </button>
+                  ) : aiSettings.hasApiKey ? (
+                    <button
+                      className="button button-primary"
+                      onClick={() => setAIConsentOpen(true)}
+                    >
+                      <Sparkles size={14} />
+                      {savedAIAnalysis ? '重新分析' : '开始 AI 分析'}
+                    </button>
+                  ) : (
+                    <button
+                      className="button button-secondary"
+                      onClick={() => closeJobDetails(() => navigateTo('settings'))}
+                    >
+                      <KeyRound size={14} /> 配置模型
+                    </button>
+                  )}
+                  <small>将发送岗位 JD 与去除联系方式后的简历内容，调用可能产生模型费用。</small>
+                </div>
               </section>
               <section className="drawer-section">
                 <h3>投递准备</h3>
@@ -1254,7 +2136,7 @@ function App(): ReactNode {
                 className="button button-apply"
                 onClick={() => {
                   const selection = selectedJob
-                  closeJobDetails(() => setApplyJob(selection))
+                  closeJobDetails(() => openApplicationPreparation(selection))
                 }}
               >
                 <ArrowUpRight size={15} />
@@ -1265,16 +2147,208 @@ function App(): ReactNode {
         </>
       )}
 
-      {applyJob && (
+      {aiConsentOpen && selectedJob && (
         <div
           className="modal-backdrop"
           role="presentation"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setApplyJob(null)
+            if (event.target === event.currentTarget && !aiAnalysisBusy) setAIConsentOpen(false)
+          }}
+        >
+          <section
+            className="apply-modal ai-consent-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ai-consent-title"
+          >
+            <button
+              className="icon-button modal-close"
+              title="关闭"
+              aria-label="关闭 AI 分析确认"
+              disabled={aiAnalysisBusy}
+              onClick={() => setAIConsentOpen(false)}
+            >
+              <X size={18} />
+            </button>
+            <span className="modal-symbol">
+              <ShieldCheck size={20} />
+            </span>
+            <div className="eyebrow">发送前确认</div>
+            <h2 id="ai-consent-title">开始单岗位 AI 分析？</h2>
+            <p>
+              本次请求会将当前岗位 JD 和去除姓名、电话、邮箱后的简历内容发送至你配置的模型服务。
+            </p>
+            <div className="ai-consent-list">
+              <div>
+                <CheckCircle2 size={14} /> 岗位名称、类型和 JD
+              </div>
+              <div>
+                <CheckCircle2 size={14} /> 意向岗位、城市、简介、教育、经历和技能
+              </div>
+              <div className="is-muted">
+                <ShieldCheck size={14} /> 不发送姓名、电话、邮箱；分析结果只保存在本机
+              </div>
+            </div>
+            <div className="modal-notice">
+              <AlertCircle size={16} />
+              <span>模型服务可能产生费用。分析不会自动修改简历，也不会自动投递。</span>
+            </div>
+            <div className="modal-actions">
+              <button
+                className="button button-secondary"
+                disabled={aiAnalysisBusy}
+                onClick={() => setAIConsentOpen(false)}
+              >
+                返回
+              </button>
+              <button
+                className="button button-primary"
+                disabled={aiAnalysisBusy}
+                onClick={() => {
+                  setAIConsentOpen(false)
+                  void runAIAnalysis()
+                }}
+              >
+                <Sparkles size={15} /> 开始分析
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {dataDirectoryTarget && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !dataDirectoryBusy)
+              setDataDirectoryTarget('')
           }}
         >
           <section
             className="apply-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="data-directory-title"
+          >
+            <button
+              className="icon-button modal-close"
+              title="关闭"
+              aria-label="关闭数据目录确认"
+              disabled={dataDirectoryBusy}
+              onClick={() => setDataDirectoryTarget('')}
+            >
+              <X size={18} />
+            </button>
+            <span className="modal-symbol">
+              <FolderOpen size={20} />
+            </span>
+            <div className="eyebrow">迁移本地数据</div>
+            <h2 id="data-directory-title">切换数据存放位置？</h2>
+            <p>以下数据会复制到新位置，简历原文件与加密保存的模型配置也会一并迁移。</p>
+            <div className="data-directory-preview">{dataDirectoryTarget}</div>
+            <div className="modal-notice">
+              <ShieldCheck size={16} />
+              <span>
+                当前数据目录会完整保留。若目标目录已有本应用数据，应用会先在目标目录内保存一份回滚副本。
+              </span>
+            </div>
+            <div className="modal-actions">
+              <button
+                className="button button-secondary"
+                disabled={dataDirectoryBusy}
+                onClick={() => setDataDirectoryTarget('')}
+              >
+                取消
+              </button>
+              <button
+                className="button button-primary"
+                disabled={dataDirectoryBusy}
+                onClick={() => void switchDataDirectory()}
+              >
+                {dataDirectoryBusy && <LoaderCircle className="spin" size={14} />}
+                复制并切换
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {clearDataOpen && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !clearDataBusy) setClearDataOpen(false)
+          }}
+        >
+          <section
+            className="apply-modal clear-data-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="clear-data-title"
+          >
+            <button
+              className="icon-button modal-close"
+              title="关闭"
+              aria-label="关闭清除数据确认"
+              disabled={clearDataBusy}
+              onClick={() => setClearDataOpen(false)}
+            >
+              <X size={18} />
+            </button>
+            <span className="modal-symbol is-danger">
+              <Trash2 size={20} />
+            </span>
+            <div className="eyebrow">本机数据管理</div>
+            <h2 id="clear-data-title">清除全部业务数据？</h2>
+            <p>
+              将删除当前数据目录中的企业岗位、简历资料与原文件、分析及投递记录、模型配置。其他文件、主题和侧栏偏好不会被删除。
+            </p>
+            <div className="modal-notice clear-data-notice">
+              <AlertCircle size={16} />
+              <span>此操作完成后无法撤销。建议先导出备份；执行异常时应用会尝试恢复原数据。</span>
+            </div>
+            <label className="clear-data-confirmation">
+              <span>输入“清除”以继续</span>
+              <input
+                aria-label="输入清除以确认"
+                autoComplete="off"
+                value={clearDataConfirmation}
+                onChange={(event) => setClearDataConfirmation(event.target.value)}
+              />
+            </label>
+            <div className="modal-actions">
+              <button
+                className="button button-secondary"
+                disabled={clearDataBusy}
+                onClick={() => setClearDataOpen(false)}
+              >
+                取消
+              </button>
+              <button
+                className="button button-danger"
+                disabled={clearDataBusy || clearDataConfirmation !== '清除'}
+                onClick={() => void clearAllData()}
+              >
+                {clearDataBusy && <LoaderCircle className="spin" size={14} />}
+                确认清除
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {applyJob && applicationPreparation && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !applicationBusy) setApplyJob(null)
+          }}
+        >
+          <section
+            className="apply-modal application-preparation-modal"
             role="dialog"
             aria-modal="true"
             aria-labelledby="apply-title"
@@ -1283,6 +2357,7 @@ function App(): ReactNode {
               className="icon-button modal-close"
               title="关闭"
               aria-label="关闭"
+              disabled={applicationBusy}
               onClick={() => setApplyJob(null)}
             >
               <X size={18} />
@@ -1290,38 +2365,107 @@ function App(): ReactNode {
             <span className="modal-symbol">
               <BriefcaseBusiness size={20} />
             </span>
-            <div className="eyebrow">单岗位投递</div>
+            <div className="eyebrow">BOSS 直聘 · 单岗位辅助</div>
             <h2 id="apply-title">{applyJob.job.title}</h2>
-            <p>
-              你已明确选择这个岗位。后续版本将由 Agent
-              协助完成该岗位的网申流程，并在提交前处理需要你确认的信息。
-            </p>
+            <p>{applyJob.company.name} · 在打开招聘页面前检查本地资料与沟通内容。</p>
+            <div className="application-platform-row">
+              <span className={applicationPreparation.isBossUrl ? 'is-ready' : 'is-error'}>
+                {applicationPreparation.isBossUrl ? (
+                  <CheckCircle2 size={14} />
+                ) : (
+                  <AlertCircle size={14} />
+                )}
+                {applicationPreparation.isBossUrl
+                  ? '已识别 BOSS 岗位链接'
+                  : '缺少有效的 BOSS 岗位链接'}
+              </span>
+              <small>辅助填入但不发送，不绕过平台验证</small>
+            </div>
+            <div className="application-preparation-scroll">
+              <section className="application-section">
+                <div className="application-section-heading">
+                  <strong>资料映射</strong>
+                  <span>
+                    {applicationPreparation.missingFields.length
+                      ? `缺少 ${applicationPreparation.missingFields.length} 项`
+                      : '资料完整'}
+                  </span>
+                </div>
+                <div className="application-field-grid">
+                  {applicationPreparation.fields.map((field) => (
+                    <div key={field.label}>
+                      <span>
+                        {field.label}
+                        {field.sensitive ? ' · 敏感' : ''}
+                      </span>
+                      <strong className={field.value === '未填写' ? 'is-missing' : ''}>
+                        {field.value}
+                      </strong>
+                    </div>
+                  ))}
+                </div>
+                {applicationPreparation.missingFields.length > 0 && (
+                  <div className="application-warning">
+                    <AlertCircle size={14} />
+                    <span>
+                      未填写：{applicationPreparation.missingFields.join('、')}。打开后请在 BOSS
+                      个人资料中核对。
+                    </span>
+                  </div>
+                )}
+              </section>
+              <section className="application-section">
+                <label className="application-greeting">
+                  <span>准备发送的开场语</span>
+                  <textarea
+                    aria-label="BOSS 开场语"
+                    rows={4}
+                    maxLength={1000}
+                    value={applicationGreeting}
+                    onChange={(event) => setApplicationGreeting(event.target.value)}
+                  />
+                  <small>点击继续后复制到剪贴板，并在找到沟通框时尝试填入；不会点击发送。</small>
+                </label>
+              </section>
+            </div>
             <div className="modal-notice">
               <ShieldCheck size={16} />
-              <span>当前体验版尚未接入招聘网站，未打开网页、填写信息或提交申请。</span>
+              <span>
+                应用只辅助打开当前岗位和填入开场语。登录、验证码、敏感问题和最终发送都由你处理。
+              </span>
             </div>
+            <label className="application-confirm">
+              <input
+                type="checkbox"
+                checked={applicationConfirmed}
+                onChange={(event) => setApplicationConfirmed(event.target.checked)}
+              />
+              <span>我已核对岗位、资料和开场语，同意打开这一条 BOSS 岗位。</span>
+            </label>
             <div className="modal-actions">
-              <button className="button button-secondary" onClick={() => setApplyJob(null)}>
-                返回岗位列表
+              <button
+                className="button button-secondary"
+                disabled={applicationBusy}
+                onClick={() => setApplyJob(null)}
+              >
+                取消
               </button>
               <button
                 className="button button-primary"
-                onClick={async () => {
-                  if (!preferences.saveHistory) {
-                    setToast('请先在设置中开启“保存单岗位投递记录”。')
-                    return
-                  }
-                  try {
-                    const saved = await dataAPI.addIntent(applyJob.company.id, applyJob.job.id)
-                    setWorkspace(saved)
-                    setApplyJob(null)
-                    setToast('已记录这次单岗位投递意向；尚未提交真实网申。')
-                  } catch (error) {
-                    setToast(errorMessage(error))
-                  }
-                }}
+                disabled={
+                  applicationBusy ||
+                  !applicationPreparation.isBossUrl ||
+                  !applicationGreeting.trim() ||
+                  !applicationConfirmed
+                }
+                onClick={() => void startBossApplication()}
               >
-                记录投递意向
+                {applicationBusy ? (
+                  <LoaderCircle className="spin" size={14} />
+                ) : (
+                  <ClipboardCopy size={14} />
+                )}
+                复制开场语并打开 BOSS
               </button>
             </div>
           </section>
@@ -1458,6 +2602,7 @@ function pageTitle(page: Page): string {
     companies: '企业浏览',
     'resume-edit': '简历修改',
     'resume-upload': '简历上传',
+    applications: '投递记录',
     settings: '设置'
   }[page]
 }
@@ -1509,6 +2654,7 @@ function TextField({
       <span>{label}</span>
       {multiline ? (
         <textarea
+          spellCheck
           value={value}
           rows={rows}
           onChange={(event) => onChange(event.target.value)}
@@ -1516,6 +2662,7 @@ function TextField({
         />
       ) : (
         <input
+          spellCheck
           value={value}
           onChange={(event) => onChange(event.target.value)}
           placeholder={placeholder}

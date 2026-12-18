@@ -2,7 +2,11 @@ import { app, shell, BrowserWindow } from 'electron'
 import { join } from 'path'
 import { electronApp, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
-import { registerWorkspaceHandlers } from './workspace'
+import { recoverInterruptedDataClear, registerWorkspaceHandlers } from './workspace'
+import { initializeDataDirectory } from './storage'
+
+// Keep the established data directory while changing the user-facing app name.
+app.setPath('userData', join(app.getPath('appData'), 'job-agent'))
 
 function createWindow(): void {
   // Create the browser window.
@@ -13,6 +17,7 @@ function createWindow(): void {
     minHeight: 650,
     show: false,
     autoHideMenuBar: true,
+    title: '秋招投递助手',
     ...(process.platform === 'linux' ? { icon } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -41,10 +46,13 @@ function createWindow(): void {
 // This method will be called when Electron has finished
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  app.setName('秋招投递助手')
+  await initializeDataDirectory()
+  await recoverInterruptedDataClear()
   registerWorkspaceHandlers()
   // Set app user model id for windows
-  electronApp.setAppUserModelId('com.electron')
+  electronApp.setAppUserModelId('com.yeaoyi.qiuzhaotoudizhushou')
 
   createWindow()
 

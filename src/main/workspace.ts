@@ -1,9 +1,24 @@
-import { app, dialog, ipcMain, shell } from 'electron'
-import { readFile, rename, writeFile, stat } from 'node:fs/promises'
-import { join, extname, basename } from 'node:path'
+import { BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
+import { access, copyFile, mkdir, readFile, rename, rm, writeFile, stat } from 'node:fs/promises'
+import { join, extname, basename, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { Company, LegacyData, ResumeData, ResumeDocument, Workspace } from '../shared/data'
+import type {
+  ApplicationStatus,
+  ApplicationUpdate,
+  BossAssistantEvent,
+  Company,
+  LegacyData,
+  ResumeData,
+  ResumeDocument,
+  Workspace
+} from '../shared/data'
 import { emptyResume, resumeKeys, mergeReviewedResume } from '../shared/resume'
+import { analysisSourceKey } from '../shared/analysis-source'
+import { isBossJobUrl } from '../shared/boss-application'
+import { controlBossApplicationWindow, openBossApplicationWindow } from './boss-window'
+import { searchJobsOnline } from './online-job-search'
+import { analyzeJobWithAI, getAISettings, saveAISettings, testAIConnection } from './ai-service'
+import { dataDirectory, isSameOrNestedPath, persistDataDirectory } from './storage'
 import {
   MAX_DOCUMENTS,
   MAX_RESUME_BYTES,
@@ -13,12 +28,29 @@ import {
   removeOriginal,
   storeOriginal
 } from './resume-files'
-const filePath = (): string => join(app.getPath('userData'), 'workspace-v1.json')
+const filePath = (): string => join(dataDirectory(), 'workspace-v1.json')
+const managedDataNames = ['workspace-v1.json', 'resume-files', 'ai-settings-v1.json'] as const
+const clearTransactionName = '.job-agent-clear-transaction'
+type ClearJournal = {
+  version: 1
+  stage: 'prepared' | 'moved' | 'committed'
+  originals: string[]
+}
 const string = (value: unknown): string => (typeof value === 'string' ? value : '')
 const record = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {}
+const applicationStatuses: ApplicationStatus[] = [
+  'intent',
+  'prepared',
+  'opened',
+  'filled',
+  'sent',
+  'communicating',
+  'interview',
+  'ended'
+]
 
 function normalizeCompanies(value: unknown): Company[] {
   if (!Array.isArray(value)) return []
@@ -66,6 +98,19 @@ function normalizeResume(value: unknown): ResumeData {
   }
 }
 
+function emptyWorkspace(clearedAt?: string): Workspace {
+  return {
+    version: 1,
+    ...(clearedAt ? { clearedAt } : {}),
+    companies: [],
+    resume: { ...emptyResume },
+    resumeVersions: [],
+    applicationIntents: [],
+    resumeDocuments: [],
+    jobAnalyses: []
+  }
+}
+
 function normalizeWorkspace(value: unknown): Workspace {
   const data = record(value)
   if (data.version !== 1) throw new Error('备份文件版本不受支持。')
@@ -110,7 +155,8 @@ function normalizeWorkspace(value: unknown): Workspace {
   for (const intent of data.applicationIntents) {
     requireFields(intent, ['id', 'companyId', 'jobId', 'companyName', 'jobTitle', 'createdAt'])
     checkId(record(intent).id)
-    if (record(intent).status !== 'intent') throw new Error('投递意向状态无效。')
+    if (!applicationStatuses.includes(string(record(intent).status) as ApplicationStatus))
+      throw new Error('投递意向状态无效。')
   }
   const documents = data.resumeDocuments ?? []
   if (!Array.isArray(documents) || documents.length > MAX_DOCUMENTS)
@@ -135,8 +181,32 @@ function normalizeWorkspace(value: unknown): Workspace {
       throw new Error('简历解析记录无效。')
     requireFields(item.fields, resumeKeys)
   }
+  const analyses = data.jobAnalyses ?? []
+  if (!Array.isArray(analyses) || analyses.length > 100)
+    throw new Error('岗位分析记录无效或数量过多。')
+  for (const analysis of analyses) {
+    const item = record(analysis)
+    requireFields(analysis, [
+      'id',
+      'companyId',
+      'jobId',
+      'createdAt',
+      'model',
+      'sourceKey',
+      'summary'
+    ])
+    checkId(item.id)
+    if (
+      !Array.isArray(item.requirements) ||
+      !Array.isArray(item.matched) ||
+      !Array.isArray(item.gaps) ||
+      !Array.isArray(item.suggestions)
+    )
+      throw new Error('岗位分析记录内容不完整。')
+  }
   return {
     version: 1,
+    ...(string(data.clearedAt) ? { clearedAt: string(data.clearedAt) } : {}),
     companies: normalizeCompanies(data.companies),
     resume: normalizeResume(data.resume),
     resumeDocuments: documents.map((entry) => {
@@ -175,16 +245,216 @@ function normalizeWorkspace(value: unknown): Workspace {
           companyName: string(item.companyName),
           jobTitle: string(item.jobTitle),
           createdAt: string(item.createdAt),
-          status: 'intent' as const
+          updatedAt: string(item.updatedAt) || string(item.openedAt) || string(item.createdAt),
+          status: applicationStatuses.includes(item.status as ApplicationStatus)
+            ? (item.status as ApplicationStatus)
+            : ('intent' as const),
+          ...(item.platform === 'boss' ? { platform: 'boss' as const } : {}),
+          ...(string(item.applyUrl) ? { applyUrl: string(item.applyUrl) } : {}),
+          ...(string(item.greeting) ? { greeting: string(item.greeting).slice(0, 1000) } : {}),
+          ...(string(item.openedAt) ? { openedAt: string(item.openedAt) } : {}),
+          ...(string(item.filledAt) ? { filledAt: string(item.filledAt) } : {}),
+          ...(string(item.resumeVersionId)
+            ? { resumeVersionId: string(item.resumeVersionId) }
+            : {}),
+          ...(string(item.note) ? { note: string(item.note).slice(0, 2000) } : {}),
+          ...(typeof item.assistantStatus === 'string' &&
+          [
+            'opening',
+            'waiting-login',
+            'waiting-verification',
+            'finding-input',
+            'filled',
+            'manual-required',
+            'closed',
+            'stopped'
+          ].includes(item.assistantStatus)
+            ? { assistantStatus: item.assistantStatus as BossAssistantEvent['status'] }
+            : {}),
+          ...(string(item.assistantMessage)
+            ? { assistantMessage: string(item.assistantMessage).slice(0, 240) }
+            : {}),
+          ...(string(item.assistantUpdatedAt)
+            ? { assistantUpdatedAt: string(item.assistantUpdatedAt) }
+            : {})
         }
       })
-      .filter((item) => item.id && item.companyId && item.jobId)
+      .filter((item) => item.id && item.companyId && item.jobId),
+    jobAnalyses: analyses.map((entry) => {
+      const item = record(entry)
+      const strings = (value: unknown, max: number): string[] =>
+        Array.isArray(value) ? value.filter((part) => typeof part === 'string').slice(0, max) : []
+      const pairs = (
+        value: unknown,
+        key: 'evidence' | 'reason'
+      ): { requirement: string; evidence?: string; reason?: string }[] =>
+        Array.isArray(value)
+          ? value.slice(0, 12).map((part) => {
+              const pair = record(part)
+              return { requirement: string(pair.requirement), [key]: string(pair[key]) }
+            })
+          : []
+      return {
+        id: string(item.id),
+        companyId: string(item.companyId),
+        jobId: string(item.jobId),
+        createdAt: string(item.createdAt),
+        model: string(item.model),
+        sourceKey: string(item.sourceKey),
+        summary: string(item.summary),
+        requirements: strings(item.requirements, 12),
+        matched: pairs(item.matched, 'evidence') as { requirement: string; evidence: string }[],
+        gaps: pairs(item.gaps, 'reason') as { requirement: string; reason: string }[],
+        suggestions: strings(item.suggestions, 10)
+      }
+    })
   }
 }
 
 let workspace: Workspace | null = null
 let queue = Promise.resolve()
 let importingResume = false
+let activeAnalysis: AbortController | null = null
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await access(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function writeClearJournal(directory: string, journal: ClearJournal): Promise<void> {
+  const path = join(directory, 'journal.json')
+  const temporary = `${path}.${randomUUID()}.tmp`
+  await writeFile(temporary, JSON.stringify(journal, null, 2), { flag: 'wx' })
+  await rename(temporary, path)
+}
+
+export async function recoverInterruptedDataClear(): Promise<void> {
+  const root = dataDirectory()
+  const transaction = join(root, clearTransactionName)
+  if (!(await pathExists(transaction))) return
+  const journal = JSON.parse(
+    await readFile(join(transaction, 'journal.json'), 'utf8')
+  ) as ClearJournal
+  if (
+    journal.version !== 1 ||
+    !['prepared', 'moved', 'committed'].includes(journal.stage) ||
+    !Array.isArray(journal.originals) ||
+    journal.originals.some(
+      (name) => !managedDataNames.includes(name as (typeof managedDataNames)[number])
+    )
+  )
+    throw new Error('检测到无法识别的数据清理事务，请保留数据目录并联系维护者。')
+  if (journal.stage === 'committed') {
+    await rm(transaction, { recursive: true, force: true })
+    return
+  }
+  const payload = join(transaction, 'previous')
+  for (const name of journal.originals) {
+    const backup = join(payload, name)
+    if (!(await pathExists(backup))) continue
+    await rm(join(root, name), { recursive: true, force: true })
+    await rename(backup, join(root, name))
+  }
+  if (journal.stage === 'moved') {
+    for (const name of managedDataNames) {
+      if (!journal.originals.includes(name))
+        await rm(join(root, name), { recursive: true, force: true })
+    }
+  }
+  await rm(transaction, { recursive: true, force: true })
+}
+
+async function clearManagedData(): Promise<Workspace> {
+  const root = dataDirectory()
+  const transaction = join(root, clearTransactionName)
+  if (await pathExists(transaction)) await recoverInterruptedDataClear()
+  const originals: string[] = []
+  for (const name of managedDataNames) {
+    if (await pathExists(join(root, name))) originals.push(name)
+  }
+  const snapshot = workspace
+  const payload = join(transaction, 'previous')
+  await mkdir(payload, { recursive: true })
+  const journal: ClearJournal = { version: 1, stage: 'prepared', originals }
+  await writeClearJournal(transaction, journal)
+  try {
+    for (const name of originals) await rename(join(root, name), join(payload, name))
+    journal.stage = 'moved'
+    await writeClearJournal(transaction, journal)
+    const cleared = await persist(emptyWorkspace(new Date().toISOString()))
+    journal.stage = 'committed'
+    await writeClearJournal(transaction, journal)
+    await rm(transaction, { recursive: true, force: true }).catch(() => undefined)
+    return cleared
+  } catch (error) {
+    await recoverInterruptedDataClear().catch(() => undefined)
+    workspace = snapshot
+    throw error
+  }
+}
+
+async function copyCurrentDataTo(target: string, snapshot: Workspace): Promise<void> {
+  const targetWorkspace = join(target, 'workspace-v1.json')
+  const targetResumeDirectory = join(target, 'resume-files')
+  const targetAISettings = join(target, 'ai-settings-v1.json')
+  const workspaceExists = await pathExists(targetWorkspace)
+  const resumeDirectoryExists = await pathExists(targetResumeDirectory)
+  const aiSettingsExist = await pathExists(targetAISettings)
+  if (workspaceExists) {
+    try {
+      normalizeWorkspace(JSON.parse(await readFile(targetWorkspace, 'utf8')))
+    } catch {
+      throw new Error('目标目录存在同名但无法识别的数据文件，为避免覆盖，请选择其他目录。')
+    }
+  } else if (resumeDirectoryExists || aiSettingsExist) {
+    throw new Error('目标目录存在与应用数据同名的文件或文件夹，为避免覆盖，请选择其他目录。')
+  }
+  await mkdir(target, { recursive: true })
+  const backupDirectory = join(
+    target,
+    `.job-agent-backup-${Date.now()}-${randomUUID().slice(0, 8)}`
+  )
+  const managedPaths = [targetWorkspace, targetResumeDirectory, targetAISettings]
+  const backedUp: { original: string; backup: string }[] = []
+  const created: string[] = []
+  try {
+    if (workspaceExists || resumeDirectoryExists || aiSettingsExist) {
+      await mkdir(backupDirectory)
+      for (const path of managedPaths) {
+        if (!(await pathExists(path))) continue
+        const backup = join(backupDirectory, path.slice(target.length + 1))
+        await rename(path, backup)
+        backedUp.push({ original: path, backup })
+      }
+    }
+    await writeFile(targetWorkspace, JSON.stringify(snapshot, null, 2), { flag: 'wx' })
+    created.push(targetWorkspace)
+    for (const doc of snapshot.resumeDocuments) {
+      const source = originalPath(doc)
+      await mkdir(targetResumeDirectory, { recursive: true })
+      if (!created.includes(targetResumeDirectory)) created.push(targetResumeDirectory)
+      await copyFile(source, join(targetResumeDirectory, `${doc.id}.${doc.format}`))
+    }
+    if (await pathExists(join(dataDirectory(), 'ai-settings-v1.json'))) {
+      await copyFile(join(dataDirectory(), 'ai-settings-v1.json'), targetAISettings)
+      created.push(targetAISettings)
+    }
+  } catch (error) {
+    for (const path of [...created].reverse()) {
+      await rm(path, { recursive: true, force: true }).catch(() => undefined)
+    }
+    for (const entry of backedUp.reverse()) {
+      await rename(entry.backup, entry.original).catch(() => undefined)
+    }
+    if (backedUp.length)
+      await rm(backupDirectory, { recursive: true, force: true }).catch(() => undefined)
+    throw error
+  }
+}
 
 async function persist(next: Workspace): Promise<Workspace> {
   const path = filePath()
@@ -212,6 +482,37 @@ function mutate(
 }
 
 export function registerWorkspaceHandlers(): void {
+  ipcMain.handle('jobs:search-online', (_event, keyword: string, city: string) =>
+    searchJobsOnline(keyword, city)
+  )
+  ipcMain.handle('app:get-data-directory', () => dataDirectory())
+  ipcMain.handle('app:open-data-directory', async () => {
+    const error = await shell.openPath(dataDirectory())
+    if (error) throw new Error(`无法打开本地数据目录：${error}`)
+  })
+  ipcMain.handle('app:choose-data-directory', async () => {
+    const result = await dialog.showOpenDialog({
+      title: '选择秋招投递助手数据目录',
+      properties: ['openDirectory', 'createDirectory'],
+      buttonLabel: '选择此目录',
+      defaultPath: dataDirectory()
+    })
+    return result.canceled || !result.filePaths[0] ? null : resolve(result.filePaths[0])
+  })
+  ipcMain.handle('app:switch-data-directory', async (_event, selectedDirectory: string) => {
+    await queue
+    if (!workspace) throw new Error('本地数据尚未加载。')
+    if (importingResume || activeAnalysis) throw new Error('请等待当前任务完成后再切换数据目录。')
+    const target = resolve(selectedDirectory)
+    const current = resolve(dataDirectory())
+    if (target === current) throw new Error('目标目录就是当前数据目录。')
+    if (isSameOrNestedPath(current, target) || isSameOrNestedPath(target, current))
+      throw new Error('目标目录不能是当前数据目录或其子目录。')
+    const snapshot = workspace
+    await copyCurrentDataTo(target, snapshot)
+    await persistDataDirectory(target)
+    return { directory: target, workspace: snapshot }
+  })
   ipcMain.handle('workspace:load', async (_event, legacy: LegacyData) => {
     await queue
     if (workspace) return workspace
@@ -226,14 +527,27 @@ export function registerWorkspaceHandlers(): void {
         resume: normalizeResume(imported.resume ?? emptyResume),
         resumeVersions: [],
         resumeDocuments: [],
-        applicationIntents: []
+        applicationIntents: [],
+        jobAnalyses: []
       })
     }
     return workspace
   })
 
   ipcMain.handle('workspace:save-companies', (_event, companies: Company[]) =>
-    mutate((current) => ({ ...current, companies: normalizeCompanies(companies) }))
+    mutate((current) => {
+      const normalized = normalizeCompanies(companies)
+      const currentJobs = new Set(
+        normalized.flatMap((company) => company.jobs.map((job) => `${company.id}:${job.id}`))
+      )
+      return {
+        ...current,
+        companies: normalized,
+        jobAnalyses: current.jobAnalyses.filter((analysis) =>
+          currentJobs.has(`${analysis.companyId}:${analysis.jobId}`)
+        )
+      }
+    })
   )
 
   ipcMain.handle('workspace:save-resume', (_event, resume: ResumeData) =>
@@ -401,6 +715,7 @@ export function registerWorkspaceHandlers(): void {
             companyName: company.name,
             jobTitle: job.title,
             createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
             status: 'intent'
           },
           ...current.applicationIntents
@@ -409,12 +724,202 @@ export function registerWorkspaceHandlers(): void {
     })
   )
 
+  ipcMain.handle(
+    'application:start-boss',
+    async (_event, companyId: string, jobId: string, greetingValue: string) => {
+      await queue
+      if (!workspace) throw new Error('本地数据尚未加载。')
+      const company = workspace.companies.find((item) => item.id === companyId)
+      const job = company?.jobs.find((item) => item.id === jobId)
+      if (!company || !job) throw new Error('岗位已不存在，请刷新后重试。')
+      if (!isBossJobUrl(job.applyUrl))
+        throw new Error('该岗位没有有效的 BOSS 直聘 HTTPS 链接，请先编辑岗位信息。')
+      const greeting = string(greetingValue).trim().slice(0, 1000)
+      if (!greeting) throw new Error('请先填写准备发送的开场语。')
+      clipboard.writeText(greeting)
+      const openedAt = new Date().toISOString()
+      const preparedWorkspace = await mutate((current) => {
+        const existing = current.applicationIntents.find(
+          (item) => item.companyId === companyId && item.jobId === jobId
+        )
+        const nextStatus =
+          existing && !['intent', 'prepared', 'opened'].includes(existing.status)
+            ? existing.status
+            : 'opened'
+        const prepared = {
+          id: existing?.id ?? randomUUID(),
+          companyId,
+          jobId,
+          companyName: company.name,
+          jobTitle: job.title,
+          createdAt: existing?.createdAt ?? openedAt,
+          updatedAt: openedAt,
+          status: nextStatus,
+          platform: 'boss' as const,
+          applyUrl: job.applyUrl,
+          greeting,
+          openedAt,
+          ...(existing?.note ? { note: existing.note } : {}),
+          ...(existing?.filledAt ? { filledAt: existing.filledAt } : {}),
+          ...(existing?.assistantStatus ? { assistantStatus: existing.assistantStatus } : {}),
+          ...(existing?.assistantMessage ? { assistantMessage: existing.assistantMessage } : {}),
+          ...(existing?.assistantUpdatedAt
+            ? { assistantUpdatedAt: existing.assistantUpdatedAt }
+            : {}),
+          ...(current.resumeVersions[0]?.id
+            ? { resumeVersionId: current.resumeVersions[0].id }
+            : existing?.resumeVersionId
+              ? { resumeVersionId: existing.resumeVersionId }
+              : {})
+        }
+        return {
+          ...current,
+          applicationIntents: [
+            prepared,
+            ...current.applicationIntents.filter(
+              (item) => !(item.companyId === companyId && item.jobId === jobId)
+            )
+          ]
+        }
+      })
+      const application = preparedWorkspace.applicationIntents.find(
+        (item) => item.companyId === companyId && item.jobId === jobId
+      )!
+      const assistantState: { status: BossAssistantEvent['status'] } = { status: 'opening' }
+      const sendStatus = (event: BossAssistantEvent): void => {
+        assistantState.status = event.status
+        if (!_event.sender.isDestroyed()) _event.sender.send('application:boss-status', event)
+        void mutate((current) => ({
+          ...current,
+          applicationIntents: current.applicationIntents.map((item) =>
+            item.id === event.applicationId
+              ? {
+                  ...item,
+                  ...(event.status === 'filled' &&
+                  ['intent', 'prepared', 'opened'].includes(item.status)
+                    ? { status: 'filled' as const, filledAt: event.at }
+                    : {}),
+                  assistantStatus: event.status,
+                  assistantMessage: event.message,
+                  assistantUpdatedAt: event.at,
+                  updatedAt: event.at
+                }
+              : item
+          )
+        })).catch(() => undefined)
+      }
+      try {
+        await openBossApplicationWindow({
+          applicationId: application.id,
+          url: job.applyUrl,
+          greeting,
+          parent: BrowserWindow.fromWebContents(_event.sender) ?? undefined,
+          onStatus: sendStatus
+        })
+      } catch (error) {
+        await mutate((current) => ({
+          ...current,
+          applicationIntents: current.applicationIntents.map((item) =>
+            item.id === application.id
+              ? { ...item, status: 'prepared', updatedAt: new Date().toISOString() }
+              : item
+          )
+        }))
+        throw error
+      }
+      await queue
+      return workspace ?? preparedWorkspace
+    }
+  )
+
+  ipcMain.handle('application:update', (_event, id: string, update: ApplicationUpdate) =>
+    mutate((current) => {
+      const target = current.applicationIntents.find((item) => item.id === id)
+      if (!target) throw new Error('投递记录不存在。')
+      if (update.status && !applicationStatuses.includes(update.status))
+        throw new Error('投递状态无效。')
+      const now = new Date().toISOString()
+      return {
+        ...current,
+        applicationIntents: current.applicationIntents.map((item) =>
+          item.id === id
+            ? {
+                ...item,
+                ...(update.status ? { status: update.status } : {}),
+                ...(typeof update.note === 'string'
+                  ? { note: update.note.trim().slice(0, 2000) }
+                  : {}),
+                updatedAt: now
+              }
+            : item
+        )
+      }
+    })
+  )
+
+  ipcMain.handle(
+    'application:boss-control',
+    async (_event, id: string, action: 'refill' | 'copy' | 'stop') => {
+      if (!['refill', 'copy', 'stop'].includes(action)) throw new Error('辅助操作无效。')
+      const handled = await controlBossApplicationWindow(id, action)
+      if (!handled && action === 'copy') {
+        const greeting = workspace?.applicationIntents.find((item) => item.id === id)?.greeting
+        if (greeting) {
+          clipboard.writeText(greeting)
+          return true
+        }
+      }
+      return handled
+    }
+  )
+
+  ipcMain.handle('ai:get-settings', () => getAISettings())
+  ipcMain.handle('ai:save-settings', (_event, settings) => saveAISettings(settings))
+  ipcMain.handle('ai:test-connection', (_event, settings) => testAIConnection(settings))
+  ipcMain.handle(
+    'ai:analyze-job',
+    async (_event, companyId: string, jobId: string, resume: ResumeData, sourceKey: string) => {
+      if (!workspace) throw new Error('本地数据尚未加载。')
+      if (activeAnalysis) throw new Error('已有岗位正在分析，请等待或先取消。')
+      if (!/^v1-[0-9a-f]{8}$/.test(sourceKey)) throw new Error('分析来源标识无效。')
+      const company = workspace.companies.find((item) => item.id === companyId)
+      const job = company?.jobs.find((item) => item.id === jobId)
+      if (!company || !job) throw new Error('岗位已不存在，请刷新后重试。')
+      const normalizedResume = normalizeResume(resume)
+      if (analysisSourceKey(job, normalizedResume) !== sourceKey)
+        throw new Error('简历或岗位内容已变化，请重新开始分析。')
+      const controller = new AbortController()
+      activeAnalysis = controller
+      try {
+        const analysis = await analyzeJobWithAI(
+          company,
+          job,
+          normalizedResume,
+          sourceKey,
+          controller.signal
+        )
+        const saved = await mutate((current) => ({
+          ...current,
+          jobAnalyses: [analysis, ...current.jobAnalyses].slice(0, 100)
+        }))
+        return { workspace: saved, analysis }
+      } finally {
+        if (activeAnalysis === controller) activeAnalysis = null
+      }
+    }
+  )
+  ipcMain.handle('ai:cancel-analysis', () => {
+    if (!activeAnalysis) return false
+    activeAnalysis.abort()
+    return true
+  })
+
   ipcMain.handle('workspace:backup', async () => {
     await queue
     if (!workspace) throw new Error('本地数据尚未加载。')
     const result = await dialog.showSaveDialog({
       title: '备份本地数据',
-      defaultPath: 'job-agent-backup.json',
+      defaultPath: '秋招投递助手-备份.json',
       filters: [{ name: 'JSON 备份', extensions: ['json'] }]
     })
     if (result.canceled || !result.filePath) return false
@@ -472,5 +977,19 @@ export function registerWorkspaceHandlers(): void {
       await Promise.all(staged.map(removeOriginal))
       throw error
     }
+  })
+
+  ipcMain.handle('workspace:clear-all', async () => {
+    const task = queue.then(async () => {
+      if (!workspace) throw new Error('本地数据尚未加载。')
+      if (importingResume || activeAnalysis)
+        throw new Error('请等待当前简历解析或岗位分析完成后再清除数据。')
+      return clearManagedData()
+    })
+    queue = task.then(
+      () => undefined,
+      () => undefined
+    )
+    return task
   })
 }

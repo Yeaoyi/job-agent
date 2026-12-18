@@ -19,7 +19,8 @@ const browserPreview: WorkspaceAPI = {
       return store({
         ...loaded,
         resume: { ...emptyResume, ...loaded.resume },
-        resumeDocuments: loaded.resumeDocuments ?? []
+        resumeDocuments: loaded.resumeDocuments ?? [],
+        jobAnalyses: loaded.jobAnalyses ?? []
       })
     }
     return store({
@@ -28,7 +29,8 @@ const browserPreview: WorkspaceAPI = {
       resume: { ...emptyResume, ...legacy.resume },
       resumeDocuments: [],
       resumeVersions: [],
-      applicationIntents: []
+      applicationIntents: [],
+      jobAnalyses: []
     })
   },
   async saveCompanies(companies) {
@@ -57,6 +59,7 @@ const browserPreview: WorkspaceAPI = {
       )
     )
       throw new Error('这个岗位的投递意向已经记录。')
+    const createdAt = new Date().toISOString()
     return store({
       ...preview,
       applicationIntents: [
@@ -66,12 +69,35 @@ const browserPreview: WorkspaceAPI = {
           jobId,
           companyName: company.name,
           jobTitle: job.title,
-          createdAt: new Date().toISOString(),
+          createdAt,
+          updatedAt: createdAt,
           status: 'intent'
         },
         ...preview.applicationIntents
       ]
     })
+  },
+  async startBossApplication() {
+    throw new Error('请在 Electron 桌面应用内打开 BOSS 直聘岗位。')
+  },
+  async updateApplication(id, update) {
+    if (!preview) throw new Error('数据尚未加载。')
+    const now = new Date().toISOString()
+    return store({
+      ...preview,
+      applicationIntents: preview.applicationIntents.map((item) =>
+        item.id === id ? { ...item, ...update, updatedAt: now } : item
+      )
+    })
+  },
+  async controlBossApplication() {
+    return false
+  },
+  onBossApplicationStatus() {
+    return () => undefined
+  },
+  async searchJobsOnline() {
+    throw new Error('在线岗位搜索仅在秋招投递助手桌面应用中可用。')
   },
   async backup() {
     throw new Error('请在 Electron 桌面应用内导出备份。')
@@ -91,8 +117,47 @@ const browserPreview: WorkspaceAPI = {
   async deleteResumeDocument() {
     throw new Error('请在 Electron 桌面应用内管理简历文件。')
   },
+  async getAISettings() {
+    return { baseUrl: 'https://api.openai.com/v1', model: 'gpt-5-mini', hasApiKey: false }
+  },
+  async getDataDirectory() {
+    return '浏览器预览模式没有独立的桌面数据目录。'
+  },
+  async openDataDirectory() {
+    throw new Error('请在 Electron 桌面应用内打开数据目录。')
+  },
+  async chooseDataDirectory() {
+    throw new Error('请在 Electron 桌面应用内选择数据目录。')
+  },
+  async switchDataDirectory() {
+    throw new Error('请在 Electron 桌面应用内切换数据目录。')
+  },
+  async saveAISettings(settings) {
+    return { baseUrl: settings.baseUrl, model: settings.model, hasApiKey: Boolean(settings.apiKey) }
+  },
+  async testAIConnection() {
+    throw new Error('请在 Electron 桌面应用内测试模型连接。')
+  },
+  async analyzeJob() {
+    throw new Error('请在 Electron 桌面应用内运行 AI 分析。')
+  },
+  async cancelJobAnalysis() {
+    return false
+  },
   async restore() {
     throw new Error('请在 Electron 桌面应用内恢复备份。')
+  },
+  async clearAllData() {
+    return store({
+      version: 1,
+      clearedAt: new Date().toISOString(),
+      companies: [],
+      resume: { ...emptyResume },
+      resumeDocuments: [],
+      resumeVersions: [],
+      applicationIntents: [],
+      jobAnalyses: []
+    })
   }
 }
 

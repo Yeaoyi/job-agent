@@ -7,6 +7,20 @@ export type Job = {
   applyUrl: string
 }
 
+export type OnlineJobSearchResult = {
+  id: string
+  title: string
+  summary: string
+  url: string
+  source: string
+}
+
+export type OnlineJobSearchResponse = {
+  query: string
+  searchedAt: string
+  results: OnlineJobSearchResult[]
+}
+
 export type Company = {
   id: string
   name: string
@@ -48,6 +62,26 @@ export type ResumeVersion = {
   data: ResumeData
 }
 
+export type ApplicationStatus =
+  'intent' | 'prepared' | 'opened' | 'filled' | 'sent' | 'communicating' | 'interview' | 'ended'
+
+export type BossAssistantStatus =
+  | 'opening'
+  | 'waiting-login'
+  | 'waiting-verification'
+  | 'finding-input'
+  | 'filled'
+  | 'manual-required'
+  | 'closed'
+  | 'stopped'
+
+export type BossAssistantEvent = {
+  applicationId: string
+  status: BossAssistantStatus
+  message: string
+  at: string
+}
+
 export type ApplicationIntent = {
   id: string
   companyId: string
@@ -55,16 +89,71 @@ export type ApplicationIntent = {
   companyName: string
   jobTitle: string
   createdAt: string
-  status: 'intent'
+  updatedAt: string
+  status: ApplicationStatus
+  platform?: 'boss'
+  applyUrl?: string
+  greeting?: string
+  openedAt?: string
+  filledAt?: string
+  resumeVersionId?: string
+  note?: string
+  assistantStatus?: BossAssistantStatus
+  assistantMessage?: string
+  assistantUpdatedAt?: string
+}
+
+export type ApplicationUpdate = {
+  status?: ApplicationStatus
+  note?: string
+}
+
+export type AISettings = {
+  baseUrl: string
+  model: string
+  hasApiKey: boolean
+}
+
+export type AISettingsUpdate = {
+  baseUrl: string
+  model: string
+  apiKey?: string
+  clearApiKey?: boolean
+}
+
+export type AIAnalysisEvidence = {
+  requirement: string
+  evidence: string
+}
+
+export type AIAnalysisGap = {
+  requirement: string
+  reason: string
+}
+
+export type JobAIAnalysis = {
+  id: string
+  companyId: string
+  jobId: string
+  createdAt: string
+  model: string
+  sourceKey: string
+  summary: string
+  requirements: string[]
+  matched: AIAnalysisEvidence[]
+  gaps: AIAnalysisGap[]
+  suggestions: string[]
 }
 
 export type Workspace = {
   version: 1
+  clearedAt?: string
   companies: Company[]
   resume: ResumeData
   resumeVersions: ResumeVersion[]
   applicationIntents: ApplicationIntent[]
   resumeDocuments: ResumeDocument[]
+  jobAnalyses: JobAIAnalysis[]
 }
 
 export type LegacyData = { companies?: Company[]; resume?: ResumeData }
@@ -88,6 +177,26 @@ export type WorkspaceAPI = {
   openResumeOriginal: (id: string) => Promise<void>
   deleteResumeDocument: (id: string) => Promise<Workspace>
   addIntent: (companyId: string, jobId: string) => Promise<Workspace>
+  startBossApplication: (companyId: string, jobId: string, greeting: string) => Promise<Workspace>
+  updateApplication: (id: string, update: ApplicationUpdate) => Promise<Workspace>
+  controlBossApplication: (id: string, action: 'refill' | 'copy' | 'stop') => Promise<boolean>
+  onBossApplicationStatus: (listener: (event: BossAssistantEvent) => void) => () => void
+  searchJobsOnline: (keyword: string, city: string) => Promise<OnlineJobSearchResponse>
+  getAISettings: () => Promise<AISettings>
+  getDataDirectory: () => Promise<string>
+  openDataDirectory: () => Promise<void>
+  chooseDataDirectory: () => Promise<string | null>
+  switchDataDirectory: (directory: string) => Promise<{ directory: string; workspace: Workspace }>
+  saveAISettings: (settings: AISettingsUpdate) => Promise<AISettings>
+  testAIConnection: (settings: AISettingsUpdate) => Promise<{ ok: true; model: string }>
+  analyzeJob: (
+    companyId: string,
+    jobId: string,
+    resume: ResumeData,
+    sourceKey: string
+  ) => Promise<{ workspace: Workspace; analysis: JobAIAnalysis }>
+  cancelJobAnalysis: () => Promise<boolean>
   backup: () => Promise<boolean>
   restore: () => Promise<Workspace | null>
+  clearAllData: () => Promise<Workspace>
 }
